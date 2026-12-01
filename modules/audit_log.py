@@ -85,7 +85,8 @@ def init_db(db_path: Union[str, Path] = "logs/audit.db") -> str:
                 human_decision TEXT,
                 human_decision_timestamp TEXT,
                 campaign_id TEXT,
-                campaign_stage TEXT
+                campaign_stage TEXT,
+                autonomy_tier TEXT
             )
             """
         )
@@ -106,6 +107,8 @@ def init_db(db_path: Union[str, Path] = "logs/audit.db") -> str:
             cursor.execute("ALTER TABLE audit_log ADD COLUMN campaign_id TEXT")
         if "campaign_stage" not in columns:
             cursor.execute("ALTER TABLE audit_log ADD COLUMN campaign_stage TEXT")
+        if "autonomy_tier" not in columns:
+            cursor.execute("ALTER TABLE audit_log ADD COLUMN autonomy_tier TEXT")
 
         conn.commit()
         return str(journal_mode)
@@ -123,6 +126,7 @@ def log_decision(
     db_path: Union[str, Path] = "logs/audit.db",
     campaign_id: Optional[str] = None,
     campaign_stage: Optional[str] = None,
+    autonomy_tier: Optional[str] = None,
 ) -> int:
     """Inserts a complete end-to-end decision trail into the audit database.
 
@@ -150,6 +154,9 @@ def log_decision(
         Identifier of the cyber range campaign (e.g. 'INTRUSION-01', 'NORMALDAY-01').
     campaign_stage : str, optional
         Campaign stage description or identifier.
+    autonomy_tier : str, optional
+        Three-tier autonomy classification ("OBSERVE", "ASSIST", or "ACT").
+        Defaults to gate_result.get("autonomy_tier") if omitted.
 
     Returns
     -------
@@ -158,6 +165,8 @@ def log_decision(
     """
     now_utc = datetime.now(timezone.utc).isoformat()
     gate_decision = gate_result.get("gate_decision")
+    if autonomy_tier is None:
+        autonomy_tier = gate_result.get("autonomy_tier")
 
     # Workflow rule: escalated decisions start in PENDING state; auto-executed actions require no human tracking
     human_decision = "PENDING" if gate_decision == "NEEDS_HUMAN_APPROVAL" else None
@@ -185,8 +194,9 @@ def log_decision(
                 human_decision,
                 human_decision_timestamp,
                 campaign_id,
-                campaign_stage
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                campaign_stage,
+                autonomy_tier
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 event["event_id"],
@@ -207,6 +217,7 @@ def log_decision(
                 human_decision_timestamp,
                 campaign_id,
                 campaign_stage,
+                autonomy_tier,
             ),
         )
         conn.commit()
