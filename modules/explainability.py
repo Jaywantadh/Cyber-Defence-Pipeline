@@ -7,7 +7,9 @@ consumable by the dashboard and immutable audit log.
 
 from pathlib import Path
 import sys
-from typing import Any, Dict, List, Optional, Union
+import threading
+from typing import Any, Dict, List, Optional, Tuple, Union
+import weakref
 import numpy as np
 
 # Ensure project root is available for imports
@@ -51,6 +53,83 @@ MITRE_ATTCK_MAPPING: Dict[str, Optional[Dict[str, str]]] = {
     "BENIGN": None,
 }
 
+# MITRE D3FEND Countermeasure Mapping (Corrective by action, Detective by attack label)
+# Note: Every entry carries "verified": False per project verification discipline.
+D3FEND_MAPPING: Dict[str, Dict[str, Optional[Dict[str, Any]]]] = {
+    "corrective": {
+        "ISOLATE_FLOW": {
+            "d3fend_id": "D3-NI",
+            "name": "Network Isolation",
+            "verified": False,
+        },
+        "TERMINATE_PROCESS": {
+            "d3fend_id": "D3-PT",
+            "name": "Process Termination",
+            "verified": False,
+        },
+        "RESET_CREDENTIALS": {
+            "d3fend_id": "D3-CE",
+            "name": "Credential Eviction",
+            "verified": False,
+        },
+        "RATE_LIMIT_FLOW": None,
+        "SANDBOX_PROCESS": None,
+        "REQUIRE_MFA_STEPUP": {
+            "d3fend_id": "D3-MFA",
+            "name": "Multi-factor Authentication",
+            "verified": False,
+        },
+        "FLAG_FOR_REVIEW": None,
+        "NO_ACTION": None,
+    },
+    "detective": {
+        "FTP-Patator": {
+            "d3fend_id": "D3-ANET",
+            "name": "Authentication Event Thresholding",
+            "verified": False,
+        },
+        "SSH-Patator": {
+            "d3fend_id": "D3-ANET",
+            "name": "Authentication Event Thresholding",
+            "verified": False,
+        },
+        "BRUTE_FORCE_LOGIN": {
+            "d3fend_id": "D3-ANET",
+            "name": "Authentication Event Thresholding",
+            "verified": False,
+        },
+        "SUSPICIOUS_PROCESS_INJECTION": {
+            "d3fend_id": "D3-PSA",
+            "name": "Process Spawn Analysis",
+            "verified": False,
+        },
+        "PRIVILEGE_ESCALATION_ATTEMPT": {
+            "d3fend_id": "D3-PSA",
+            "name": "Process Spawn Analysis",
+            "verified": False,
+        },
+        "PASS_THE_HASH": {
+            "d3fend_id": "D3-UBA",
+            "name": "User Behavior Analysis",
+            "verified": False,
+        },
+        "BENIGN": None,
+    },
+}
+
+
+def get_d3fend_mapping(
+    action: Optional[str] = None,
+    label: Optional[str] = None,
+) -> Dict[str, Optional[Dict[str, Any]]]:
+    """Retrieves MITRE D3FEND corrective (action) and detective (label) countermeasures."""
+    corrective = D3FEND_MAPPING["corrective"].get(action) if action else None
+    detective = D3FEND_MAPPING["detective"].get(label) if label else None
+    return {
+        "corrective": corrective,
+        "detective": detective,
+    }
+
 
 def get_attck_mapping(label: Optional[str]) -> Optional[Dict[str, str]]:
     """Retrieves MITRE ATT&CK technique information for a security event label.
@@ -84,6 +163,38 @@ def format_attck_badge(technique_id: str, label: Optional[str] = None) -> str:
         v = MITRE_ATTCK_MAPPING[label]
         return f"MITRE ATT&CK: {v['technique_id']} - {v['technique_name']} ({v['tactic']})"
     return f"MITRE ATT&CK: {technique_id}"
+
+
+_IMPORTANCE_CACHE_LOCK = threading.Lock()
+_IMPORTANCE_CACHE: Dict[int, Tuple[Any, np.ndarray, np.ndarray]] = {}
+
+
+def _get_cached_importances(model: Any) -> Optional[Tuple[np.ndarray, np.ndarray]]:
+    """Returns (importances, ranked_indices_desc) cached per model object identity."""
+    mid = id(model)
+    with _IMPORTANCE_CACHE_LOCK:
+        entry = _IMPORTANCE_CACHE.get(mid)
+        if entry is not None:
+            ref, imps, ranked = entry
+            obj = ref() if isinstance(ref, weakref.ref) else ref
+            if obj is model:
+                return imps, ranked
+            _IMPORTANCE_CACHE.pop(mid, None)
+
+    try:
+        importances = np.asarray(model.feature_importances_)
+    except AttributeError:
+        return None
+
+    ranked_indices = np.argsort(importances)[::-1]
+    try:
+        ref: Any = weakref.ref(model, lambda _r, key=mid: _IMPORTANCE_CACHE.pop(key, None))
+    except TypeError:
+        ref = model
+
+    with _IMPORTANCE_CACHE_LOCK:
+        _IMPORTANCE_CACHE[mid] = (ref, importances, ranked_indices)
+    return importances, ranked_indices
 
 
 def explain_feature_contribution(
@@ -124,11 +235,12 @@ def explain_feature_contribution(
     List[Dict[str, Any]]
         List of dictionaries with 'feature', 'global_importance', and 'event_value'.
     """
-    if not hasattr(model, "feature_importances_"):
+    cached = _get_cached_importances(model)
+    if cached is None:
         return []
 
-    importances = model.feature_importances_
-    sorted_indices = np.argsort(importances)[::-1][:top_n]
+    importances, ranked_indices = cached
+    sorted_indices = ranked_indices[:top_n]
 
     contributions = []
     # If event dictionary has a nested 'features' dict (e.g. network events from ingestion.py), check both
@@ -163,14 +275,55 @@ def explain_feature_contribution(
     return contributions
 
 
+INFERRED_BASIS = "inferred from agent rule, not ground truth"
+
+
+def infer_attack_hint(
+    domain: str,
+    event: Dict[str, Any],
+    proposal: Dict[str, Any],
+) -> Dict[str, Any]:
+    """Infers an ATT&CK/D3FEND lookup label from observable agent rules, never ground truth.
+
+    Benign events that are false positives will show an inferred technique; that is intended.
+    """
+    dom = str(domain or "").upper()
+    action = str((proposal or {}).get("action", "NO_ACTION"))
+
+    if action == "NO_ACTION":
+        return {"label": None, "basis": INFERRED_BASIS}
+
+    if dom == "NETWORK":
+        return {"label": "BRUTE_FORCE_LOGIN", "basis": INFERRED_BASIS}
+
+    if dom == "HOST":
+        proc = str((event or {}).get("process_name", "")).lower()
+        if proc in {"whoami.exe", "net.exe"}:
+            return {"label": "PRIVILEGE_ESCALATION_ATTEMPT", "basis": INFERRED_BASIS}
+        return {"label": "SUSPICIOUS_PROCESS_INJECTION", "basis": INFERRED_BASIS}
+
+    if dom == "IAM":
+        auth_res = str((event or {}).get("auth_result", "")).upper()
+        auth_type = str((event or {}).get("auth_type", "")).upper()
+        logon_type = str((event or {}).get("logon_type", ""))
+        if auth_res == "SUCCESS" and auth_type == "NTLM" and logon_type in {"Network", "RemoteInteractive"}:
+            return {"label": "PASS_THE_HASH", "basis": INFERRED_BASIS}
+        if auth_res == "FAILURE":
+            return {"label": "BRUTE_FORCE_LOGIN", "basis": INFERRED_BASIS}
+        return {"label": None, "basis": INFERRED_BASIS}
+
+    return {"label": None, "basis": INFERRED_BASIS}
+
+
 def build_explainability_report(
     detection_result: Dict[str, Any],
     event: Dict[str, Any],
     model: Any,
     feature_columns: List[str],
     label: Optional[str] = None,
+    action: Optional[str] = None,
 ) -> Dict[str, Any]:
-    """Combines ATT&CK alignment and feature contributions into a unified explainability report.
+    """Combines ATT&CK alignment, D3FEND countermeasures, and feature contributions.
 
     Parameters
     ----------
@@ -184,16 +337,19 @@ def build_explainability_report(
         Feature column names matching model input dimensionality.
     label : Optional[str], default=None
         Ground-truth or signature attack label. If None, resolves from event or detection_result.
+    action : Optional[str], default=None
+        Proposed or finalized defense action (e.g., 'ISOLATE_FLOW').
 
     Returns
     -------
     Dict[str, Any]
-        Dictionary with 'event_id', 'attck_mapping', and 'top_features'.
+        Dictionary with 'event_id', 'attck_mapping', 'd3fend_mapping', and 'top_features'.
     """
     event_id = detection_result.get("event_id", event.get("event_id", "N/A"))
-    effective_label = label or event.get("label") or detection_result.get("prediction")
+    effective_label = label
 
     attck = get_attck_mapping(effective_label)
+    d3fend = get_d3fend_mapping(action=action, label=effective_label)
     top_features = explain_feature_contribution(
         model=model,
         feature_columns=feature_columns,
@@ -204,6 +360,7 @@ def build_explainability_report(
     return {
         "event_id": event_id,
         "attck_mapping": attck,
+        "d3fend_mapping": d3fend,
         "top_features": top_features,
     }
 
@@ -218,6 +375,10 @@ if __name__ == "__main__":
     from modules.iam_dataset_generator import load_synthetic_iam_events
     from modules.iam_detection import detect as iam_detect
     from modules.ingestion import normalize_events
+
+    from modules.network_agent import propose_action as network_propose_action
+    from modules.host_agent import propose_action as host_propose_action
+    from modules.iam_agent import propose_action as iam_propose_action
 
     print("=" * 80)
     print("MODULE 16: STRUCTURED EXPLAINABILITY REPORTS (NETWORK, HOST, IAM)")
@@ -238,6 +399,7 @@ if __name__ == "__main__":
 
     sample_ftp = next(ev for ev in (net_events[idx] for idx in X_test_net.index) if ev.get("label") == "FTP-Patator")
     net_det = network_detect(net_model, sample_ftp)
+    net_act = network_propose_action(net_det, sample_ftp)
 
     net_report = build_explainability_report(
         detection_result=net_det,
@@ -245,11 +407,14 @@ if __name__ == "__main__":
         model=net_model,
         feature_columns=net_feature_cols,
         label=sample_ftp.get("label"),
+        action=net_act.get("action"),
     )
 
     print(f"Event ID      : {net_report['event_id']}")
     print(f"Attack Label  : {sample_ftp.get('label')}")
+    print(f"Action        : {net_act.get('action')}")
     print(f"ATT&CK Mapping: {net_report['attck_mapping']}")
+    print(f"D3FEND Mapping: {net_report['d3fend_mapping']}")
     print("Top-5 Feature Contributions (Global Importance vs Event Value):")
     for rank, f in enumerate(net_report["top_features"], 1):
         print(f"  {rank}. {f['feature']:<28} | Global Importance: {f['global_importance']:.4f} | Event Value: {f['event_value']}")
@@ -268,6 +433,7 @@ if __name__ == "__main__":
     sample_host_rows = df_host[df_host["event_id"] == 332]
     sample_host = sample_host_rows.iloc[0].to_dict() if not sample_host_rows.empty else df_host[df_host["label"] == "SUSPICIOUS_PROCESS_INJECTION"].iloc[0].to_dict()
     host_det = host_detect(host_model, host_feature_cols, sample_host)
+    host_act = host_propose_action(host_det, sample_host)
 
     host_report = build_explainability_report(
         detection_result=host_det,
@@ -275,12 +441,15 @@ if __name__ == "__main__":
         model=host_model,
         feature_columns=host_feature_cols,
         label=sample_host.get("label"),
+        action=host_act.get("action"),
     )
 
     print(f"Event ID      : {host_report['event_id']}")
     print(f"Process Tree  : {sample_host.get('parent_process')} -> {sample_host.get('process_name')}")
     print(f"Attack Label  : {sample_host.get('label')}")
+    print(f"Action        : {host_act.get('action')}")
     print(f"ATT&CK Mapping: {host_report['attck_mapping']}")
+    print(f"D3FEND Mapping: {host_report['d3fend_mapping']}")
     print("Top-5 Feature Contributions (Global Importance vs Event Value):")
     for rank, f in enumerate(host_report["top_features"], 1):
         print(f"  {rank}. {f['feature']:<28} | Global Importance: {f['global_importance']:.4f} | Event Value: {f['event_value']}")
@@ -299,6 +468,7 @@ if __name__ == "__main__":
     sample_iam_rows = df_iam[df_iam["event_id"] == 396]
     sample_iam = sample_iam_rows.iloc[0].to_dict() if not sample_iam_rows.empty else df_iam[df_iam["label"] == "PASS_THE_HASH"].iloc[0].to_dict()
     iam_det = iam_detect(iam_model, iam_feature_cols, sample_iam)
+    iam_act = iam_propose_action(iam_det, sample_iam)
 
     iam_report = build_explainability_report(
         detection_result=iam_det,
@@ -306,12 +476,15 @@ if __name__ == "__main__":
         model=iam_model,
         feature_columns=iam_feature_cols,
         label=sample_iam.get("label"),
+        action=iam_act.get("action"),
     )
 
     print(f"Event ID      : {iam_report['event_id']}")
     print(f"Auth Context  : auth_type={sample_iam.get('auth_type')}, logon_type={sample_iam.get('logon_type')}, auth_result={sample_iam.get('auth_result')}")
     print(f"Attack Label  : {sample_iam.get('label')}")
+    print(f"Action        : {iam_act.get('action')}")
     print(f"ATT&CK Mapping: {iam_report['attck_mapping']}")
+    print(f"D3FEND Mapping: {iam_report['d3fend_mapping']}")
     print("Top-5 Feature Contributions (Global Importance vs Event Value):")
     for rank, f in enumerate(iam_report["top_features"], 1):
         print(f"  {rank}. {f['feature']:<28} | Global Importance: {f['global_importance']:.4f} | Event Value: {f['event_value']}")

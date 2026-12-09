@@ -6,7 +6,7 @@ for proposed network defense actions based on detection confidence and action se
 
 from pathlib import Path
 import sys
-from typing import Any, Dict
+from typing import Any, Dict, Optional
 import joblib
 
 # Ensure project root is available for imports
@@ -14,16 +14,21 @@ PROJECT_ROOT = Path(__file__).resolve().parent.parent
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
+from modules.asset_inventory import get_asset
 from modules.dataset_loader import load_raw_data
 from modules.detection import detect, prepare_training_data
 from modules.ingestion import normalize_events
 from modules.network_agent import propose_action
+from modules.policy import PROTECTED_DESTRUCTIVE_ACTIONS, get_active as get_active_policy
 
 # Action severity weights reflecting operational impact of autonomous actions
 ACTION_SEVERITY_WEIGHTS: Dict[str, float] = {
     "ISOLATE_FLOW": 1.0,
     "TERMINATE_PROCESS": 1.0,
     "RESET_CREDENTIALS": 1.0,
+    "RATE_LIMIT_FLOW": 0.6,
+    "SANDBOX_PROCESS": 0.6,
+    "REQUIRE_MFA_STEPUP": 0.6,
     "FLAG_FOR_REVIEW": 0.5,
 }
 
@@ -33,7 +38,10 @@ MEDIUM_RISK_THRESHOLD: float = 0.4
 LOW_RISK_THRESHOLD: float = 0.0
 
 
-def compute_risk_score(action_proposal: Dict[str, Any]) -> Dict[str, Any]:
+def compute_risk_score(
+    action_proposal: Dict[str, Any],
+    policy: Optional[Dict[str, Any]] = None,
+) -> Dict[str, Any]:
     """Computes a numeric risk score and categorical risk level for a proposed action.
 
     Formula:
@@ -69,9 +77,16 @@ def compute_risk_score(action_proposal: Dict[str, Any]) -> Dict[str, Any]:
             "action": action,
         }
 
+    active_policy = policy if policy is not None else get_active_policy()
+    policy_weights = active_policy.get("severity_weights", {})
+
     detection_confidence = float(action_proposal.get("detection_confidence", 0.0))
-    # Unrecognized actions default to 1.0 (fail-closed) so unknown actions are never treated as low/mid-risk.
-    if action in ACTION_SEVERITY_WEIGHTS:
+    # Protected destructive actions always stay severity 1.0; unrecognized actions fail closed to 1.0
+    if action in PROTECTED_DESTRUCTIVE_ACTIONS:
+        severity_weight = 1.0
+    elif action in policy_weights:
+        severity_weight = float(policy_weights[action])
+    elif action in ACTION_SEVERITY_WEIGHTS:
         severity_weight = ACTION_SEVERITY_WEIGHTS[action]
     else:
         print(
@@ -81,7 +96,37 @@ def compute_risk_score(action_proposal: Dict[str, Any]) -> Dict[str, Any]:
         severity_weight = 1.0
 
     # Compute raw risk score and clamp to [0.0, 1.0]
-    raw_score = detection_confidence * severity_weight
+    asset_id = action_proposal.get("asset_id")
+    asset_context = None
+    asset_factor = 1.0
+
+    if bool(active_policy.get("asset_aware_risk", False)) and asset_id is not None:
+        asset = get_asset(asset_id)
+        if asset is not None:
+            tier = int(asset["criticality_tier"])
+            blast_radius_norm = float(asset["blast_radius_norm"])
+            role = str(asset["role"])
+        else:
+            print(
+                f"Warning: Unknown asset_id '{asset_id}' in risk engine (event_id={event_id}). "
+                f"Defaulting to tier=1, blast_radius=0.5."
+            )
+            tier = 1
+            blast_radius_norm = 0.5
+            role = "UNKNOWN"
+
+        crit_w = float(active_policy.get("criticality_weight", 0.15))
+        blast_w = float(active_policy.get("blast_weight", 0.15))
+        asset_factor = 1.0 + crit_w * tier + blast_w * blast_radius_norm
+        asset_context = {
+            "asset_id": str(asset_id),
+            "role": role,
+            "criticality_tier": tier,
+            "blast_radius": round(blast_radius_norm, 4),
+            "factor": round(asset_factor, 4),
+        }
+
+    raw_score = detection_confidence * severity_weight * asset_factor
     clamped_score = max(0.0, min(1.0, raw_score))
 
     # Categorize risk level
@@ -94,12 +139,18 @@ def compute_risk_score(action_proposal: Dict[str, Any]) -> Dict[str, Any]:
     else:
         risk_level = "NONE"
 
-    return {
+    result: Dict[str, Any] = {
         "event_id": event_id,
         "risk_score": round(clamped_score, 4),
         "risk_level": risk_level,
         "action": action,
+        "detection_confidence": detection_confidence,
     }
+    if asset_id is not None:
+        result["asset_id"] = asset_id
+    if asset_context is not None:
+        result["asset_context"] = asset_context
+    return result
 
 
 if __name__ == "__main__":

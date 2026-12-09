@@ -1,17 +1,19 @@
 # Cyber Defense Pipeline — Consolidated Evaluation & Benchmark Report
 
-**Generated:** 2026-10-05 09:54:12 UTC  
+**Generated:** 2026-12-09 11:53:07 UTC  
 **Evaluation Scope:** Network (CICIDS2017), Host (Synthetic EDR), IAM (Synthetic Authentication)  
-**Architecture:** Multi-Agent Pipeline with Autonomous Safety Gate & Human-in-the-Loop Escalation
+**Architecture:** Multi-Agent Pipeline with Three-Tier Autonomy Safety Gate (`OBSERVE` / `ASSIST` / `ACT`) & Human-in-the-Loop Escalation
 
 ---
 
 ## 1. Executive Summary
 
-This report provides an empirical evaluation of the Cyber Defense Pipeline across three core performance dimensions:
+This report provides an empirical evaluation of the Cyber Defense Pipeline under its three-tier autonomy safety gate (`OBSERVE` < 0.3, `ASSIST` [0.3, 0.7), `ACT` >= 0.7) across three core performance dimensions:
 1. **Threat Detection Accuracy**: Evaluated on independent, held-out test splits (80/20 train/test split, random_state=42).
 2. **Operational Response Latency**: Pure wall-clock decision throughput measured across pure inference, action proposal, risk scoring, and safety-gate evaluation.
-3. **Safety-Critical Decision Rates**: Formal measurement of `dangerous_miss_rate` (true attacks receiving zero remediation) and `over_escalation_rate` (benign events held for human review).
+3. **Safety-Critical Decision & Reviewer-Burden Rates**: Formal measurement of `model_miss_rate`, `observe_downgraded_rate`, combined `dangerous_miss_rate` (true attacks receiving zero remediation), and benign `over_escalation_rate` split by `ASSIST` vs. `ACT`.
+
+> **Scope & Limitations**: This prototype evaluates historical/synthetic telemetry without live infrastructure integration. In the three-tier gate, `OBSERVE` (`risk < 0.3`) downgrades proposed actions to `NO_ACTION` (`AUTO_EXECUTE`), `ASSIST` (`0.3 <= risk < 0.7`) requires human approval (`NEEDS_HUMAN_APPROVAL`), and `ACT` (`risk >= 0.7` or severity `1.0`) also maps to `NEEDS_HUMAN_APPROVAL` as a conservative choice until live execution guardrails exist.
 
 ---
 
@@ -32,15 +34,15 @@ Each model was evaluated on its held-out test set using the frozen weights seria
 
 ---
 
-## 3. Decision Pipeline Response Latency Benchmark
+## 3. End-to-End Pipeline Response Latency Benchmark (Including Persistence)
 
-Measured on 200 consecutive events per domain across the pure deterministic pipeline: `detect` -> `propose_action` -> `compute_risk_score` -> `evaluate_gate` (excluding database I/O and generative LLM calls).
+Measured on 200 consecutive events per domain across `pipeline_core.process_event`: validation -> `detect` -> `propose_action` -> `compute_risk_score` -> `evaluate_gate` -> `finalize_tier` -> explainability/red-team/counterfactual -> SQLite `audit_log` + `audit_chain` persistence -> correlation (excluding generative LLM calls).
 
 | Telemetry Domain | Evaluated Events | Mean Latency | Median (p50) | 95th Percentile (p95) | 99th Percentile (p99) | Min / Max Latency |
 | :--- | :---: | :---: | :---: | :---: | :---: | :---: |
-| **Network Agent** | 200 | **25.25 ms** | 29.16 ms | 30.88 ms | 32.14 ms | 17.63 / 33.17 ms |
-| **Host Agent** | 200 | **27.93 ms** | 31.15 ms | 33.38 ms | 34.59 ms | 19.15 / 35.96 ms |
-| **IAM Agent** | 200 | **29.16 ms** | 31.60 ms | 33.49 ms | 33.92 ms | 20.39 / 133.67 ms |
+| **Network Agent** | 200 | **18.59 ms** | 18.12 ms | 25.15 ms | 29.59 ms | 15.16 / 37.46 ms |
+| **Host Agent** | 200 | **29.71 ms** | 21.18 ms | 59.94 ms | 103.86 ms | 16.19 / 199.68 ms |
+| **IAM Agent** | 200 | **33.95 ms** | 23.74 ms | 62.69 ms | 92.16 ms | 16.46 / 161.51 ms |
 
 ### Latency Analysis
 - Sub-millisecond to low-millisecond execution times confirm that deterministic policy gating introduces negligible overhead.
@@ -48,24 +50,34 @@ Measured on 200 consecutive events per domain across the pure deterministic pipe
 
 ---
 
-## 4. Safety-Critical Operational Rates Benchmark
+## 4. Safety-Critical Operational & Reviewer-Burden Rates Benchmark
 
 Evaluated on a fresh stratified batch of 1,000 events per domain (3% attack ratio):
 
-- **`dangerous_miss_rate`** (Safety Hazard): `(True Attack with AUTO_EXECUTE + NO_ACTION) / True Attacks`
-- **`over_escalation_rate`** (Analyst Burden): `(True Benign with NEEDS_HUMAN_APPROVAL) / True Benigns`
+- **`model_miss_rate`**: `(True Attack where detector predicted BENIGN) / True Attacks`
+- **`observe_downgraded_rate`**: `(True Attack where detector predicted THREAT, but autonomy_tier == 'OBSERVE') / True Attacks`
+- **`dangerous_miss_rate`** (Combined Safety Hazard): `(True Attack with AUTO_EXECUTE + NO_ACTION) / True Attacks`
+- **`over_escalation_rate`** (Analyst Burden): `(True Benign with NEEDS_HUMAN_APPROVAL) / True Benigns`, split by `ASSIST` vs. `ACT`
 
-| Telemetry Domain | Total Events | True Attacks | Dangerous Misses | Dangerous Miss Rate | True Benigns | Over-Escalations | Over-Escalation Rate |
+| Telemetry Domain | Total Events | True Attacks | Model Misses (Rate) | OBSERVE Downgraded (Rate) | Dangerous Misses | Dangerous Miss Rate | True Benigns | Over-Escalations | Over-Escalation Rate |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| **Network Domain** | 1,000 | 30 | 0/30 (0.00%) | 0/30 (0.00%) | 0 | **0.00%** | 970 | 0 | **0.00%** |
+| **Host Domain** | 1,000 | 30 | 0/30 (0.00%) | 0/30 (0.00%) | 0 | **0.00%** | 970 | 146 | **15.05%** |
+| **IAM Domain** | 1,000 | 30 | 2/30 (6.67%) | 0/30 (0.00%) | 2 | **6.67%** | 970 | 227 | **23.40%** |
+
+### Reviewer Burden Breakdown (Benign Over-Escalations by Autonomy Tier)
+
+| Telemetry Domain | True Benigns | ASSIST Over-Escalations | ASSIST Rate | ACT Over-Escalations | ACT Rate | Total Over-Escalations | Total Rate |
 | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
-| **Network Domain** | 1,000 | 30 | 0 | **0.00%** | 970 | 0 | **0.00%** |
-| **Host Domain** | 1,000 | 30 | 0 | **0.00%** | 970 | 73 | **7.53%** |
-| **IAM Domain** | 1,000 | 30 | 2 | **6.67%** | 970 | 203 | **20.93%** |
+| **Network Domain** | 970 | 0/970 | **0.00%** | 0/970 | **0.00%** | 0/970 | **0.00%** |
+| **Host Domain** | 970 | 146/970 | **15.05%** | 0/970 | **0.00%** | 146/970 | **15.05%** |
+| **IAM Domain** | 970 | 227/970 | **23.40%** | 0/970 | **0.00%** | 227/970 | **23.40%** |
 
 ### Safety Rate Key Insights
-1. **Zero Dangerous Misses on Network & Host (0.00%)**: In Network and Host domains, exactly 0% of true attack events slipped through unmitigated.
-2. **Controlled IAM Dangerous Miss Rate (6.67%)**: 2 out of 30 IAM attacks were missed due to NTLM authentication indistinguishability, matching the expected ~95.7% recall ceiling of the 10-feature IAM model.
-3. **Zero Network Over-Escalation (0.00%)**: Routine benign network flows produce zero analyst escalation burden.
-4. **Host vs. IAM Escalation Divergence**: Host over-escalation (7.53%) is tightly bounded by the engineered 15% overlap, while IAM over-escalation (20.93%) reflects the diagnostic feature poverty of pure authentication event codes.
+1. **Zero Dangerous Misses on Network & Host (0.00%)**: In Network and Host domains, both `model_miss_rate` and `observe_downgraded_rate` are 0.00%.
+2. **IAM Dangerous Misses Driven by Model Recall (6.67%)**: 2 out of 30 IAM attacks were `model_miss` (`BENIGN` prediction), with 0 `OBSERVE`-downgraded threats.
+3. **Zero Network Over-Escalation (0.00%)**: Routine benign network flows produce zero analyst escalation burden across both `ASSIST` and `ACT` tiers.
+4. **Three-Tier ASSIST Impact on Host & IAM Burden**: Because `ASSIST` now requires human approval, benign over-escalation rose to 15.05% for Host and 23.40% for IAM.
 
 ---
 
@@ -80,6 +92,7 @@ Evaluated on a fresh stratified batch of 1,000 events per domain (3% attack rati
 | **HOST** | **Engineered Dual-Use Process Ambiguity Generates 7.5% False Escalations** | Host dataset deliberately models 15% dual-use process pairs (e.g. winword.exe -> cmd.exe or svchost.exe -> powershell.exe). On held-out test data, this engineered ambiguity results in 1,489 false-positive detections out of 9,700 benign samples and a 7.5% over-escalation rate. | Enrich endpoint feature extraction with command-line arguments, parent process integrity levels, execution ancestry depth, and digital certificate validation to distinguish administrative automation from injection. |
 | **IAM** | **Feature Poverty in Authentication Schema Drives 20.9% Over-Escalation & Asymmetric Detectability** | With only 10 one-hot encoded categorical features (auth_type, logon_type, auth_result), IAM exhibits a 20.9% over-escalation rate (nearly 3x Host). Furthermore, failed logons (BRUTE_FORCE_LOGIN) are easily flagged, while successful compromises (PASS_THE_HASH) closely mirror legitimate user logons except for NTLM protocol usage. | Expand IAM telemetry beyond discrete event flags to incorporate continuous user baselines: authentication velocity (attempts/minute), user-to-device affinity matrices, anomalous logon hours, and impossible-travel geolocation telemetry. |
 | **CROSS-DOMAIN** | **Safety Gate Fail-Closed Enforcement for Unrecognized Action Strings** | Adversarial 1,000-case fuzz testing (Module 15) isolated Category (b) tests (unrecognized actions with risk < 0.7) that previously defaulted to AUTO_EXECUTE. Refactoring evaluate_gate() with strict ACTION_SEVERITY_WEIGHTS validation ensures that 100% of unknown actions fail closed to NEEDS_HUMAN_APPROVAL. | Maintain a centralized, versioned Action Schema Registry across all agents with runtime type guards and automated fuzz tests running in CI/CD before updating remediation vocabularies. |
+| **CROSS-DOMAIN** | **Three-Tier ASSIST Escalation Increases Benign Over-Escalation Burden** | ASSIST requires approval, so benign over-escalation roughly doubled for Host (7.53% -> 15.05%) and rose for IAM (20.93% -> 23.40%). | Introduce richer Host/IAM features and analyst triage tooling. |
 
 ---
 *Report autonomously generated and verified by `modules/evaluation.py`.*

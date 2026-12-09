@@ -18,6 +18,19 @@ data/raw/*.pcap
 logs/*.db
 logs/*.sqlite3
 !logs/.gitkeep
+data/demo/*.db
+data/demo/*.db-*
+data/cache/
+.pytest_cache/
+
+# Next.js & Playwright (web/)
+web/node_modules/
+web/.next/
+web/out/
+web/test-results/
+web/playwright-report/
+web/e2e-artifacts/
+web/tsconfig.tsbuildinfo
 
 # Streamlit Local Config / Credentials
 .streamlit/credentials.toml

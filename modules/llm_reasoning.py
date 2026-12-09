@@ -29,6 +29,7 @@ PROJECT_ROOT = Path(__file__).resolve().parent.parent
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
+from modules.explainability import infer_attack_hint
 from modules.guardrails import check_groundedness, sanitize_for_prompt
 
 # Single, explicitly named constant for the active Gemini model endpoint
@@ -97,7 +98,8 @@ def build_incident_prompt(gate_result_or_combined: Dict[str, Any]) -> str:
         risk_level = gate_result_or_combined.get("risk_level", "N/A")
         gate_decision = gate_result_or_combined.get("gate_decision", "NEEDS_HUMAN_APPROVAL")
         gate_reason = _sanitize(gate_result_or_combined.get("gate_reason", "N/A"), "gate_reason")
-        label = _sanitize(gate_result_or_combined.get("true_label", ""), "true_label")
+        hint = infer_attack_hint(source_agent, gate_result_or_combined, {"action": action})
+        inferred_label = _sanitize(hint.get("label") or "", "attack_hint")
         confidence = gate_result_or_combined.get("detection_confidence", "")
 
         evidence = (
@@ -108,10 +110,19 @@ def build_incident_prompt(gate_result_or_combined: Dict[str, Any]) -> str:
             f"Safety Gate Decision: {gate_decision}\n"
             f"Policy Enforcement Reason: {gate_reason}\n"
         )
-        if label:
-            evidence += f"Ground-Truth Label / Signature: {label}\n"
+        if inferred_label:
+            evidence += f"Inferred Attack Hint: {inferred_label} ({hint['basis']})\n"
         if confidence:
             evidence += f"Model Detection Confidence: {confidence}\n"
+
+        asset_ctx = gate_result_or_combined.get("asset_context")
+        if isinstance(asset_ctx, dict):
+            role = _sanitize(asset_ctx.get("role", "UNKNOWN"), "asset_role")
+            tier = asset_ctx.get("criticality_tier", "N/A")
+            evidence += (
+                f"Target Asset: {asset_ctx.get('asset_id', 'N/A')} "
+                f"(Role: {role}, Criticality Tier: {tier})\n"
+            )
 
     prompt = (
         "You are an expert security operations advisor assisting a human security analyst.\n"
@@ -193,7 +204,18 @@ def explain_incident(
             f"('NEEDS_HUMAN_APPROVAL'), but received decision: '{decision}'."
         )
 
-    # 2. Check API key at call time
+    # 2. Offline switch: skip API call when DISABLE_LLM == "1"
+    if os.environ.get("DISABLE_LLM") == "1":
+        fallback_text = _build_fallback_explanation(gate_result_or_combined)
+        groundedness = check_groundedness(fallback_text, gate_result_or_combined)
+        return {
+            "explanation": fallback_text,
+            "source": "fallback_template",
+            "error": "LLM disabled",
+            "groundedness": groundedness,
+        }
+
+    # 3. Check API key at call time
     api_key = os.environ.get("GEMINI_API_KEY")
     if not api_key:
         raise ValueError(

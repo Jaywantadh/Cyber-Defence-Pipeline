@@ -19,6 +19,8 @@ if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
 from modules.audit_log import init_db, log_decision
+from modules.autonomy import finalize_tier
+from modules.notifier import notify
 from modules.dataset_loader import load_raw_data
 from modules.detection import detect
 from modules.ingestion import normalize_events
@@ -59,6 +61,14 @@ def run_pipeline_on_event(
         act_result = propose_action(det_result, event)
         risk_result = compute_risk_score(act_result)
         gate_result = evaluate_gate(risk_result)
+        gate_result = finalize_tier(
+            gate_result,
+            risk_result,
+            domain=source_agent,
+            event=event,
+            detection=det_result,
+            proposal=act_result,
+        )
         log_decision(
             event=event,
             detection_result=det_result,
@@ -67,6 +77,18 @@ def run_pipeline_on_event(
             gate_result=gate_result,
             source_agent=source_agent,
         )
+
+        if gate_result.get("autonomy_tier") == "ASSIST" and risk_result.get("risk_level") == "HIGH":
+            notify(
+                "ESCALATION_HIGH",
+                context={
+                    "event_id": event.get("event_id"),
+                    "source": source_agent,
+                    "action": gate_result.get("final_action"),
+                    "risk_level": risk_result.get("risk_level"),
+                    "tier": "ASSIST",
+                },
+            )
 
         result = dict(gate_result)
         result["true_label"] = event.get("label")

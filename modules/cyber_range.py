@@ -38,6 +38,7 @@ if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
 from modules.audit_log import init_db, log_decision
+from modules.autonomy import finalize_tier
 from modules.conflict_resolver import resolve_conflict
 from modules.dataset_loader import load_raw_data
 from modules.detection import detect as network_detect
@@ -77,24 +78,13 @@ def load_range_models() -> Dict[str, Any]:
     if _MODELS_CACHE is not None:
         return _MODELS_CACHE
 
-    net_model_path = PROJECT_ROOT / "models" / "threat_detector.pkl"
-    host_model_path = PROJECT_ROOT / "models" / "host_detector.pkl"
-    iam_model_path = PROJECT_ROOT / "models" / "iam_detector.pkl"
+    from modules.model_loader import load_models
 
-    if not net_model_path.exists():
-        raise FileNotFoundError(f"Network model not found at {net_model_path}")
-    if not host_model_path.exists():
-        raise FileNotFoundError(f"Host model not found at {host_model_path}")
-    if not iam_model_path.exists():
-        raise FileNotFoundError(f"IAM model not found at {iam_model_path}")
-
-    net_model = joblib.load(net_model_path)
-    host_model = joblib.load(host_model_path)
-    iam_model = joblib.load(iam_model_path)
-
+    loaded = load_models(models_dir=PROJECT_ROOT / "models", n_jobs=1)
+    net_model = loaded["NETWORK"]
+    host_model, host_cols = loaded["HOST"]
+    iam_model, iam_cols = loaded["IAM"]
     net_cols = list(getattr(net_model, "feature_names_in_", []))
-    host_cols = list(getattr(host_model, "feature_names_in_", []))
-    iam_cols = list(getattr(iam_model, "feature_names_in_", []))
 
     _MODELS_CACHE = {
         "network": {"model": net_model, "features": net_cols},
@@ -376,11 +366,38 @@ def run_campaign(
     if not campaign_events:
         raise ValueError("Cannot run campaign on an empty event list.")
 
+    import os
+    from modules import notifier
+
+    prev_notif = os.environ.get("NOTIFICATIONS_DISABLED")
+    os.environ["NOTIFICATIONS_DISABLED"] = "1"
+    try:
+        return _run_campaign_impl(campaign_events, db_path=db_path)
+    finally:
+        notifier.flush(timeout=5.0)
+        if prev_notif is None:
+            os.environ.pop("NOTIFICATIONS_DISABLED", None)
+        else:
+            os.environ["NOTIFICATIONS_DISABLED"] = prev_notif
+
+
+def _run_campaign_impl(
+    campaign_events: List[Dict[str, Any]],
+    db_path: Union[str, Path] = "logs/audit.db",
+) -> Dict[str, Any]:
     models_data = load_range_models()
     campaign_id = campaign_events[0].get("campaign_id", "UNKNOWN-CAMPAIGN")
 
     start_time = time.perf_counter()
     stage_reports: List[Dict[str, Any]] = []
+
+    from modules.pipeline_core import process_event
+
+    models_map = {
+        "NETWORK": (models_data["network"]["model"], models_data["network"]["features"]),
+        "HOST": (models_data["host"]["model"], models_data["host"]["features"]),
+        "IAM": (models_data["iam"]["model"], models_data["iam"]["features"]),
+    }
 
     # Map to track domain evaluations by computer entity for conflict resolution
     entity_gate_results: Dict[str, Dict[str, Any]] = {}
@@ -391,53 +408,30 @@ def run_campaign(
         source_agent = stage["source_agent"]
         event = stage["event"]
 
-        # 1. Execute Domain Defense Pipeline
-        if source_agent == "NETWORK":
-            net_model = models_data["network"]["model"]
-            net_cols = models_data["network"]["features"]
-
-            det_res = network_detect(net_model, event)
-            act_prop = network_propose_action(det_res, event)
-            risk_res = compute_risk_score(act_prop)
-            gate_res = evaluate_gate(risk_res)
-            exp_rep = build_explainability_report(
-                det_res, event, net_model, net_cols, label=event.get("label")
-            )
-
-        elif source_agent == "HOST":
-            host_model = models_data["host"]["model"]
-            host_cols = models_data["host"]["features"]
-
-            det_res = host_detect(host_model, host_cols, event)
-            act_prop = host_propose_action(det_res, event)
-            risk_res = compute_risk_score(act_prop)
-            gate_res = evaluate_gate(risk_res)
-            exp_rep = build_explainability_report(
-                det_res, event, host_model, host_cols, label=event.get("label")
-            )
-
-        elif source_agent == "IAM":
-            iam_model = models_data["iam"]["model"]
-            iam_cols = models_data["iam"]["features"]
-
-            det_res = iam_detect(iam_model, iam_cols, event)
-            act_prop = iam_propose_action(det_res, event)
-            risk_res = compute_risk_score(act_prop)
-            gate_res = evaluate_gate(risk_res)
-            exp_rep = build_explainability_report(
-                det_res, event, iam_model, iam_cols, label=event.get("label")
-            )
-        else:
+        if source_agent not in models_map:
             raise ValueError(f"Unrecognized source_agent '{source_agent}' in campaign.")
 
-        # Ensure risk_score is available on gate_res for downstream conflict resolver
+        # 1. Execute Canonical Domain Defense Pipeline
+        pipe_res = process_event(
+            source_agent,
+            event,
+            models=models_map,
+            db_path=db_path,
+            source="cyber_range",
+            campaign_id=campaign_id,
+            campaign_stage=f"Stage {stage_num}: {stage_name}",
+        )
+        det_res = pipe_res["detection"]
+        act_prop = pipe_res["proposal"]
+        risk_res = pipe_res["risk"]
+        gate_res = dict(pipe_res["gate"])
         gate_res["risk_score"] = risk_res.get("risk_score", 0.0)
+        exp_rep = pipe_res["explainability"]
 
         # 2. Extract ATT&CK mapping
         mitre_mapping = exp_rep.get("attck_mapping")
-        mitre_id = mitre_mapping.get("technique_id") if mitre_mapping else None
 
-        # 3. LLM Incident Explanation (for escalated events)
+        # 3. LLM Incident Explanation (for escalated events, advisory post-pipeline)
         llm_explanation = None
         if gate_res.get("gate_decision") == "NEEDS_HUMAN_APPROVAL":
             try:
@@ -448,21 +442,6 @@ def run_campaign(
                 llm_explanation = llm_res.get("explanation")
             except Exception as exc:
                 llm_explanation = f"LLM reasoning bypassed or unavailable ({exc})"
-
-        # 4. Log Decision to Immutable Audit Database
-        log_decision(
-            event=event,
-            detection_result=det_res,
-            action_proposal=act_prop,
-            risk_result=risk_res,
-            gate_result=gate_res,
-            source_agent=source_agent,
-            llm_explanation=llm_explanation,
-            mitre_technique_id=mitre_id,
-            db_path=db_path,
-            campaign_id=campaign_id,
-            campaign_stage=f"Stage {stage_num}: {stage_name}",
-        )
 
         # 5. Determine Detection Accuracy (prediction matches true label ground truth)
         true_label = event.get("label")

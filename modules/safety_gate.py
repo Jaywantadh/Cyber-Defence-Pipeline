@@ -6,7 +6,7 @@ human-in-the-loop sign-off for high-risk actions prior to execution.
 
 from pathlib import Path
 import sys
-from typing import Any, Dict
+from typing import Any, Dict, Optional
 import joblib
 
 # Ensure project root is available for imports
@@ -18,6 +18,7 @@ from modules.dataset_loader import load_raw_data
 from modules.detection import detect, prepare_training_data
 from modules.ingestion import normalize_events
 from modules.network_agent import propose_action
+from modules.policy import get_active as get_active_policy
 from modules.risk_engine import (
     ACTION_SEVERITY_WEIGHTS,
     HIGH_RISK_THRESHOLD,
@@ -30,37 +31,29 @@ ALWAYS_REVIEW_SEVERITY: float = 1.0
 
 # Three-tier autonomy thresholds:
 # - Below OBSERVE_THRESHOLD (0.3): low/negligible risk -> OBSERVE (log only, no action proposed/executed)
-# - [OBSERVE_THRESHOLD, ASSIST_THRESHOLD): moderate risk -> ASSIST (recommend action, require human approval)
-# - At/above ASSIST_THRESHOLD (0.7): high risk -> ACT (highest autonomy tier; still held for human approval
-#   in this prototype because no live execution integration exists)
+# - Everything else in evaluate_gate() -> ASSIST (NEEDS_HUMAN_APPROVAL).
+# - ACT is assigned exclusively by modules/autonomy.py when all eligibility checks pass.
 OBSERVE_THRESHOLD: float = 0.3
-ASSIST_THRESHOLD: float = HIGH_RISK_THRESHOLD
 
-# Synchronized threshold for autonomous execution boundary (kept for backward compatibility).
-RISK_AUTO_EXECUTE_BOUND: float = ASSIST_THRESHOLD
+# High-risk band used for risk_level categorization and analyst triage only (not a gate tier boundary).
+HIGH_RISK_BAND: float = HIGH_RISK_THRESHOLD
 
 
-def evaluate_gate(risk_result: Dict[str, Any]) -> Dict[str, Any]:
-    """Evaluates a proposed action under the three-tier autonomy model (OBSERVE / ASSIST / ACT).
+def evaluate_gate(
+    risk_result: Dict[str, Any],
+    policy: Optional[Dict[str, Any]] = None,
+) -> Dict[str, Any]:
+    """Evaluates a proposed action into OBSERVE or ASSIST (pure function).
 
-    Three-Tier Autonomy Logic:
-        Fail-closed protections (missing risk_score, unrecognized action, or severity_weight >= 1.0)
-        always force maximum caution (autonomy_tier="ACT", gate_decision="NEEDS_HUMAN_APPROVAL").
-
-        Otherwise, based on risk_score:
-        - risk_score < OBSERVE_THRESHOLD (0.3) -> autonomy_tier = "OBSERVE":
-          Logs the event without proposing/executing an action; final_action becomes "NO_ACTION"
-          regardless of what the agent proposed, preserving the original proposal in "observed_action".
-          Maps to gate_decision = "AUTO_EXECUTE" (no human intervention needed).
-        - OBSERVE_THRESHOLD <= risk_score < ASSIST_THRESHOLD (0.7) -> autonomy_tier = "ASSIST":
-          Proposed action is recommended but requires human approval before executing.
-          Maps to gate_decision = "NEEDS_HUMAN_APPROVAL" (more cautious than the legacy binary
-          AUTO_EXECUTE for this band, aligning with the architecture design).
-        - risk_score >= ASSIST_THRESHOLD (0.7) -> autonomy_tier = "ACT":
-          Represents the tier where autonomous execution could occur for high-confidence,
-          reversible actions. Conservative prototype choice: since no live response execution
-          infrastructure exists, gate_decision remains "NEEDS_HUMAN_APPROVAL" while tagging
-          autonomy_tier = "ACT" distinctly from "ASSIST" in the audit trail.
+    Tier Semantics:
+        - OBSERVE: action == "NO_ACTION" or risk_score < OBSERVE_THRESHOLD (0.3).
+          Logs the event without executing remediation; final_action becomes "NO_ACTION"
+          with the original proposed action preserved in "observed_action".
+          Maps to gate_decision = "AUTO_EXECUTE".
+        - ASSIST: everything else (including missing risk_score, unknown action,
+          severity >= 1.0, or risk_score >= OBSERVE_THRESHOLD).
+          Maps to gate_decision = "NEEDS_HUMAN_APPROVAL".
+        - ACT is assigned ONLY by modules/autonomy.py.
 
     Parameters
     ----------
@@ -71,7 +64,7 @@ def evaluate_gate(risk_result: Dict[str, Any]) -> Dict[str, Any]:
     Returns
     -------
     Dict[str, Any]
-        Dictionary with 'event_id', 'autonomy_tier' ("OBSERVE" | "ASSIST" | "ACT"),
+        Dictionary with 'event_id', 'autonomy_tier' ("OBSERVE" | "ASSIST"),
         'gate_decision' ("AUTO_EXECUTE" | "NEEDS_HUMAN_APPROVAL"),
         'final_action', 'gate_reason', and (for OBSERVE) 'observed_action'.
     """
@@ -86,7 +79,7 @@ def evaluate_gate(risk_result: Dict[str, Any]) -> Dict[str, Any]:
         )
         return {
             "event_id": event_id,
-            "autonomy_tier": "ACT",
+            "autonomy_tier": "ASSIST",
             "gate_decision": "NEEDS_HUMAN_APPROVAL",
             "final_action": action,
             "gate_reason": (
@@ -109,13 +102,12 @@ def evaluate_gate(risk_result: Dict[str, Any]) -> Dict[str, Any]:
         }
 
     # 2. Maximum consequence policy override: unrecognized actions or maximum-severity actions
-    # always force maximum caution (ACT tier + NEEDS_HUMAN_APPROVAL) regardless of risk_score.
+    # always force ASSIST + NEEDS_HUMAN_APPROVAL regardless of risk_score.
     if action not in ACTION_SEVERITY_WEIGHTS:
         print(
             f"Warning: Unrecognized action '{action}' encountered in safety gate (event_id={event_id}). "
             f"Defaulting to maximum severity weight (1.0) for fail-closed safety."
         )
-        # Unrecognized actions represent novel or malformed proposals; defaulting to 1.0 (fail-closed)
         severity_weight = 1.0
     else:
         severity_weight = ACTION_SEVERITY_WEIGHTS[action]
@@ -123,7 +115,7 @@ def evaluate_gate(risk_result: Dict[str, Any]) -> Dict[str, Any]:
     if severity_weight >= ALWAYS_REVIEW_SEVERITY:
         return {
             "event_id": event_id,
-            "autonomy_tier": "ACT",
+            "autonomy_tier": "ASSIST",
             "gate_decision": "NEEDS_HUMAN_APPROVAL",
             "final_action": action,
             "gate_reason": (
@@ -133,8 +125,11 @@ def evaluate_gate(risk_result: Dict[str, Any]) -> Dict[str, Any]:
             ),
         }
 
-    # 3. Three-tier autonomy evaluation based on risk_score
-    if risk_score < OBSERVE_THRESHOLD:
+    active_policy = policy if policy is not None else get_active_policy()
+    observe_threshold = float(active_policy.get("observe_threshold", OBSERVE_THRESHOLD))
+
+    # 3. Risk-based tier evaluation: < observe_threshold -> OBSERVE; otherwise -> ASSIST
+    if risk_score < observe_threshold:
         return {
             "event_id": event_id,
             "autonomy_tier": "OBSERVE",
@@ -142,32 +137,21 @@ def evaluate_gate(risk_result: Dict[str, Any]) -> Dict[str, Any]:
             "final_action": "NO_ACTION",
             "observed_action": action,
             "gate_reason": (
-                f"Risk score {risk_score} is below OBSERVE_THRESHOLD ({OBSERVE_THRESHOLD}); "
+                f"Risk score {risk_score} is below observe_threshold ({observe_threshold}); "
                 f"downgrading proposed action '{action}' to NO_ACTION (OBSERVE tier: log only)."
             ),
         }
-    elif risk_score < ASSIST_THRESHOLD:
-        return {
-            "event_id": event_id,
-            "autonomy_tier": "ASSIST",
-            "gate_decision": "NEEDS_HUMAN_APPROVAL",
-            "final_action": action,
-            "gate_reason": (
-                f"Risk score {risk_score} is within ASSIST band [{OBSERVE_THRESHOLD}, {ASSIST_THRESHOLD}); "
-                f"action '{action}' recommended for human approval."
-            ),
-        }
-    else:
-        return {
-            "event_id": event_id,
-            "autonomy_tier": "ACT",
-            "gate_decision": "NEEDS_HUMAN_APPROVAL",
-            "final_action": action,
-            "gate_reason": (
-                f"Risk score {risk_score} meets/exceeds ASSIST_THRESHOLD ({ASSIST_THRESHOLD}) -> ACT tier; "
-                f"held as NEEDS_HUMAN_APPROVAL because this prototype has no live response execution."
-            ),
-        }
+
+    return {
+        "event_id": event_id,
+        "autonomy_tier": "ASSIST",
+        "gate_decision": "NEEDS_HUMAN_APPROVAL",
+        "final_action": action,
+        "gate_reason": (
+            f"Risk score {risk_score} >= observe_threshold ({observe_threshold}); "
+            f"action '{action}' held in ASSIST tier for human approval."
+        ),
+    }
 
 
 if __name__ == "__main__":

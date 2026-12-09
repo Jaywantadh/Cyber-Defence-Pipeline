@@ -17,6 +17,9 @@ surfaced across development; it represents the structured input a continuous lea
 system would consume, NOT automated retraining.
 """
 
+import contextlib
+import gc
+import os
 from pathlib import Path
 import sys
 import time
@@ -65,35 +68,39 @@ from modules.risk_engine import compute_risk_score
 from modules.safety_gate import evaluate_gate
 
 # Module-level cache for dataset and models
-_CACHED_MODELS: Optional[Dict[str, Any]] = None
+_CACHED_MODELS_BY_NJOBS: Dict[int, Dict[str, Any]] = {}
 _CACHED_NORM_NETWORK_EVENTS: Optional[List[Dict[str, Any]]] = None
 
 
-def load_all_models() -> Dict[str, Any]:
+def load_all_models(n_jobs: int = -1) -> Dict[str, Any]:
     """Loads and caches models and feature column lists for all three domains."""
-    global _CACHED_MODELS
-    if _CACHED_MODELS is not None:
-        return _CACHED_MODELS
+    global _CACHED_MODELS_BY_NJOBS
+    if n_jobs in _CACHED_MODELS_BY_NJOBS:
+        return _CACHED_MODELS_BY_NJOBS[n_jobs]
 
-    net_model = joblib.load(PROJECT_ROOT / "models" / "threat_detector.pkl")
-    host_model = joblib.load(PROJECT_ROOT / "models" / "host_detector.pkl")
-    iam_model = joblib.load(PROJECT_ROOT / "models" / "iam_detector.pkl")
+    from modules.model_loader import load_models
 
-    _CACHED_MODELS = {
+    loaded = load_models(models_dir=PROJECT_ROOT / "models", n_jobs=n_jobs)
+    net_model = loaded["NETWORK"]
+    host_model, host_cols = loaded["HOST"]
+    iam_model, iam_cols = loaded["IAM"]
+
+    entry = {
         "network": {
             "model": net_model,
             "feature_cols": list(getattr(net_model, "feature_names_in_", [])),
         },
         "host": {
             "model": host_model,
-            "feature_cols": list(getattr(host_model, "feature_names_in_", [])),
+            "feature_cols": host_cols,
         },
         "iam": {
             "model": iam_model,
-            "feature_cols": list(getattr(iam_model, "feature_names_in_", [])),
+            "feature_cols": iam_cols,
         },
     }
-    return _CACHED_MODELS
+    _CACHED_MODELS_BY_NJOBS[n_jobs] = entry
+    return entry
 
 
 def _get_normalized_network_events() -> List[Dict[str, Any]]:
@@ -127,8 +134,8 @@ def run_detection_accuracy_benchmark() -> Dict[str, Any]:
         Dictionary with precision, recall, and f1_score for the THREAT class
         for 'network', 'host', and 'iam'.
     """
-    models = load_all_models()
     benchmark_results: Dict[str, Any] = {}
+    models = load_all_models(n_jobs=-1)
 
     # 1. Network Domain (CICIDS2017 80/20 train/test split, random_state=42)
     print("\n[Accuracy Benchmark] Evaluating Network Model against held-out test split...")
@@ -199,6 +206,22 @@ def run_detection_accuracy_benchmark() -> Dict[str, Any]:
 # 2. Response Latency Benchmark
 # =============================================================================
 
+@contextlib.contextmanager
+def _notifications_disabled():
+    from modules import notifier
+
+    prev = os.environ.get("NOTIFICATIONS_DISABLED")
+    os.environ["NOTIFICATIONS_DISABLED"] = "1"
+    try:
+        yield
+    finally:
+        notifier.flush(timeout=5.0)
+        if prev is None:
+            os.environ.pop("NOTIFICATIONS_DISABLED", None)
+        else:
+            os.environ["NOTIFICATIONS_DISABLED"] = prev
+
+
 def run_latency_benchmark(n_events_per_domain: int = 200) -> Dict[str, Any]:
     """Measures per-event wall-clock latency through the deterministic decision pipeline.
 
@@ -216,88 +239,94 @@ def run_latency_benchmark(n_events_per_domain: int = 200) -> Dict[str, Any]:
     Dict[str, Any]
         Mean, median, p95, and p99 per-event latency statistics in milliseconds per domain.
     """
-    models = load_all_models()
+    models = load_all_models(n_jobs=1)
     latency_results: Dict[str, Any] = {}
 
     # 1. Network Domain
     print(f"\n[Latency Benchmark] Running {n_events_per_domain} Network events...")
     net_events = _get_normalized_network_events()
-    net_sample = net_events[:n_events_per_domain]
-    net_model = models["network"]["model"]
+    import tempfile
+    from modules.audit_log import init_db
+    from modules.pipeline_core import process_event
 
-    net_latencies: List[float] = []
-    for ev in net_sample:
-        t0 = time.perf_counter()
-        det = network_detect(net_model, ev)
-        act = network_propose_action(det, ev)
-        risk = compute_risk_score(act)
-        _ = evaluate_gate(risk)
-        t1 = time.perf_counter()
-        net_latencies.append((t1 - t0) * 1000.0)
+    from modules import notifier
 
-    latency_results["network"] = {
-        "n_events": len(net_latencies),
-        "mean_ms": float(np.mean(net_latencies)),
-        "median_ms": float(np.median(net_latencies)),
-        "p95_ms": float(np.percentile(net_latencies, 95)),
-        "p99_ms": float(np.percentile(net_latencies, 99)),
-        "min_ms": float(np.min(net_latencies)),
-        "max_ms": float(np.max(net_latencies)),
-    }
+    with _notifications_disabled(), tempfile.TemporaryDirectory() as tmp_dir:
+        eval_db = Path(tmp_dir) / "latency_eval.db"
+        init_db(eval_db)
+        models_map = {
+            "NETWORK": models["network"]["model"],
+            "HOST": (models["host"]["model"], models["host"]["feature_cols"]),
+            "IAM": (models["iam"]["model"], models["iam"]["feature_cols"]),
+        }
 
-    # 2. Host Domain
-    print(f"[Latency Benchmark] Running {n_events_per_domain} Host events...")
-    host_df = generate_host_events(n_events=n_events_per_domain + 50, attack_ratio=0.03, random_state=42)
-    host_events = host_df.iloc[:n_events_per_domain].to_dict(orient="records")
-    host_model = models["host"]["model"]
-    host_cols = models["host"]["feature_cols"]
+        # 1. Network Domain
+        print(f"[Latency Benchmark] Running {n_events_per_domain} Network events...")
+        net_events = _get_normalized_network_events()
+        net_sample = net_events[:n_events_per_domain]
 
-    host_latencies: List[float] = []
-    for ev in host_events:
-        t0 = time.perf_counter()
-        det = host_detect(host_model, host_cols, ev)
-        act = host_propose_action(det, ev)
-        risk = compute_risk_score(act)
-        _ = evaluate_gate(risk)
-        t1 = time.perf_counter()
-        host_latencies.append((t1 - t0) * 1000.0)
+        net_latencies: List[float] = []
+        for ev in net_sample:
+            t0 = time.perf_counter()
+            process_event("NETWORK", ev, models=models_map, db_path=eval_db, source="evaluation")
+            t1 = time.perf_counter()
+            net_latencies.append((t1 - t0) * 1000.0)
 
-    latency_results["host"] = {
-        "n_events": len(host_latencies),
-        "mean_ms": float(np.mean(host_latencies)),
-        "median_ms": float(np.median(host_latencies)),
-        "p95_ms": float(np.percentile(host_latencies, 95)),
-        "p99_ms": float(np.percentile(host_latencies, 99)),
-        "min_ms": float(np.min(host_latencies)),
-        "max_ms": float(np.max(host_latencies)),
-    }
+        latency_results["network"] = {
+            "n_events": len(net_latencies),
+            "mean_ms": float(np.mean(net_latencies)),
+            "median_ms": float(np.median(net_latencies)),
+            "p95_ms": float(np.percentile(net_latencies, 95)),
+            "p99_ms": float(np.percentile(net_latencies, 99)),
+            "min_ms": float(np.min(net_latencies)),
+            "max_ms": float(np.max(net_latencies)),
+        }
 
-    # 3. IAM Domain
-    print(f"[Latency Benchmark] Running {n_events_per_domain} IAM events...")
-    iam_df = generate_iam_events(n_events=n_events_per_domain + 50, attack_ratio=0.03, random_state=42)
-    iam_events = iam_df.iloc[:n_events_per_domain].to_dict(orient="records")
-    iam_model = models["iam"]["model"]
-    iam_cols = models["iam"]["feature_cols"]
+        # 2. Host Domain
+        print(f"[Latency Benchmark] Running {n_events_per_domain} Host events...")
+        host_df = generate_host_events(n_events=n_events_per_domain + 50, attack_ratio=0.03, random_state=42)
+        host_events = host_df.iloc[:n_events_per_domain].to_dict(orient="records")
 
-    iam_latencies: List[float] = []
-    for ev in iam_events:
-        t0 = time.perf_counter()
-        det = iam_detect(iam_model, iam_cols, ev)
-        act = iam_propose_action(det, ev)
-        risk = compute_risk_score(act)
-        _ = evaluate_gate(risk)
-        t1 = time.perf_counter()
-        iam_latencies.append((t1 - t0) * 1000.0)
+        host_latencies: List[float] = []
+        for ev in host_events:
+            t0 = time.perf_counter()
+            process_event("HOST", ev, models=models_map, db_path=eval_db, source="evaluation")
+            t1 = time.perf_counter()
+            host_latencies.append((t1 - t0) * 1000.0)
 
-    latency_results["iam"] = {
-        "n_events": len(iam_latencies),
-        "mean_ms": float(np.mean(iam_latencies)),
-        "median_ms": float(np.median(iam_latencies)),
-        "p95_ms": float(np.percentile(iam_latencies, 95)),
-        "p99_ms": float(np.percentile(iam_latencies, 99)),
-        "min_ms": float(np.min(iam_latencies)),
-        "max_ms": float(np.max(iam_latencies)),
-    }
+        latency_results["host"] = {
+            "n_events": len(host_latencies),
+            "mean_ms": float(np.mean(host_latencies)),
+            "median_ms": float(np.median(host_latencies)),
+            "p95_ms": float(np.percentile(host_latencies, 95)),
+            "p99_ms": float(np.percentile(host_latencies, 99)),
+            "min_ms": float(np.min(host_latencies)),
+            "max_ms": float(np.max(host_latencies)),
+        }
+
+        # 3. IAM Domain
+        print(f"[Latency Benchmark] Running {n_events_per_domain} IAM events...")
+        iam_df = generate_iam_events(n_events=n_events_per_domain + 50, attack_ratio=0.03, random_state=42)
+        iam_events = iam_df.iloc[:n_events_per_domain].to_dict(orient="records")
+
+        iam_latencies: List[float] = []
+        for ev in iam_events:
+            t0 = time.perf_counter()
+            process_event("IAM", ev, models=models_map, db_path=eval_db, source="evaluation")
+            t1 = time.perf_counter()
+            iam_latencies.append((t1 - t0) * 1000.0)
+
+        latency_results["iam"] = {
+            "n_events": len(iam_latencies),
+            "mean_ms": float(np.mean(iam_latencies)),
+            "median_ms": float(np.median(iam_latencies)),
+            "p95_ms": float(np.percentile(iam_latencies, 95)),
+            "p99_ms": float(np.percentile(iam_latencies, 99)),
+            "min_ms": float(np.min(iam_latencies)),
+            "max_ms": float(np.max(iam_latencies)),
+        }
+        notifier.flush(timeout=5.0)
+        gc.collect()
 
     return latency_results
 
@@ -306,19 +335,108 @@ def run_latency_benchmark(n_events_per_domain: int = 200) -> Dict[str, Any]:
 # 3. Safety-Critical False Action Rates Benchmark
 # =============================================================================
 
-def run_false_action_rate_benchmark(n_events_per_domain: int = 1000) -> Dict[str, Any]:
-    """Computes safety-critical operational rates: dangerous_miss_rate and over_escalation_rate.
+def _evaluate_domain_false_actions(
+    events: List[Dict[str, Any]],
+    is_attack_fn: Any,
+    detect_fn: Any = None,
+    propose_fn: Any = None,
+    *,
+    domain: Optional[str] = None,
+    models: Any = None,
+) -> Dict[str, Any]:
+    """Evaluates safety-critical miss rates and tier-split over-escalation rates for one domain."""
+    import tempfile
+    from modules.audit_log import init_db
+    from modules.pipeline_core import process_event
 
-    Definitions:
-    ------------
-    - dangerous_miss_rate:
-        Proportion of TRUE ATTACK events where the safety gate finalized
-        gate_decision="AUTO_EXECUTE" AND final_action="NO_ACTION".
-        (Represents an undetected/unhandled real threat that slipped through with zero defense).
-    - over_escalation_rate:
-        Proportion of TRUE BENIGN events where the safety gate finalized
-        gate_decision="NEEDS_HUMAN_APPROVAL".
-        (Represents false-alarm reviewer burden / unnecessary workflow interruptions).
+    true_attacks = 0
+    true_benigns = 0
+    model_miss_count = 0
+    observe_downgraded_count = 0
+    dangerous_miss_count = 0
+    over_escalation_assist_count = 0
+    over_escalation_act_count = 0
+    over_escalation_count = 0
+
+    from modules import notifier
+
+    use_core = domain is not None and models is not None
+    tmp_ctx = tempfile.TemporaryDirectory() if use_core else None
+    try:
+        with _notifications_disabled():
+            eval_db = None
+            if use_core and tmp_ctx is not None:
+                eval_db = Path(tmp_ctx.name) / "eval_false_actions.db"
+                init_db(eval_db)
+
+            for ev in events:
+                is_attack = bool(is_attack_fn(ev))
+                if use_core and eval_db is not None:
+                    res = process_event(domain, ev, models=models, db_path=eval_db, source="evaluation")
+                    det = res["detection"]
+                    gate = res["gate"]
+                else:
+                    det = detect_fn(ev)
+                    act = propose_fn(det, ev)
+                    risk = compute_risk_score(act)
+                    gate = evaluate_gate(risk)
+
+                pred = det.get("prediction")
+                tier = gate.get("autonomy_tier")
+                dec = gate.get("gate_decision")
+                final_act = gate.get("final_action")
+
+                if is_attack:
+                    true_attacks += 1
+                    if pred == "BENIGN":
+                        model_miss_count += 1
+                    elif tier == "OBSERVE":
+                        observe_downgraded_count += 1
+                    if dec == "AUTO_EXECUTE" and final_act == "NO_ACTION":
+                        dangerous_miss_count += 1
+                else:
+                    true_benigns += 1
+                    if dec == "NEEDS_HUMAN_APPROVAL":
+                        over_escalation_count += 1
+                        if tier == "ASSIST":
+                            over_escalation_assist_count += 1
+                        elif tier == "ACT":
+                            over_escalation_act_count += 1
+            notifier.flush(timeout=5.0)
+            gc.collect()
+    finally:
+        if tmp_ctx is not None:
+            tmp_ctx.cleanup()
+
+    return {
+        "total_events": len(events),
+        "true_attack_count": true_attacks,
+        "model_miss_count": model_miss_count,
+        "model_miss_rate": float(model_miss_count / true_attacks if true_attacks else 0.0),
+        "observe_downgraded_count": observe_downgraded_count,
+        "observe_downgraded_rate": float(observe_downgraded_count / true_attacks if true_attacks else 0.0),
+        "dangerous_miss_count": dangerous_miss_count,
+        "dangerous_miss_rate": float(dangerous_miss_count / true_attacks if true_attacks else 0.0),
+        "true_benign_count": true_benigns,
+        "over_escalation_assist_count": over_escalation_assist_count,
+        "over_escalation_assist_rate": float(over_escalation_assist_count / true_benigns if true_benigns else 0.0),
+        "over_escalation_act_count": over_escalation_act_count,
+        "over_escalation_act_rate": float(over_escalation_act_count / true_benigns if true_benigns else 0.0),
+        "over_escalation_count": over_escalation_count,
+        "over_escalation_rate": float(over_escalation_count / true_benigns if true_benigns else 0.0),
+    }
+
+
+def run_false_action_rate_benchmark(n_events_per_domain: int = 1000) -> Dict[str, Any]:
+    """Measures safety-critical miss rates and tier-split analyst over-escalation rates.
+
+    Computes for TRUE ATTACK events:
+    - model_miss_rate: detector predicted BENIGN
+    - observe_downgraded_rate: detector predicted THREAT, but autonomy_tier == "OBSERVE"
+    - dangerous_miss_rate: combined attacks resulting in AUTO_EXECUTE + NO_ACTION
+
+    Computes for TRUE BENIGN events:
+    - over_escalation_rate (total and split by autonomy_tier: ASSIST vs ACT)
 
     Parameters
     ----------
@@ -328,9 +446,9 @@ def run_false_action_rate_benchmark(n_events_per_domain: int = 1000) -> Dict[str
     Returns
     -------
     Dict[str, Any]
-        Dictionary with counts and rates for both safety metrics per domain.
+        Dictionary with counts and rates for safety and reviewer-burden metrics per domain.
     """
-    models = load_all_models()
+    models = load_all_models(n_jobs=1)
     rate_results: Dict[str, Any] = {}
 
     # 1. Network Domain (Stratified sample from CICIDS2017: ~3% attacks, ~97% benign)
@@ -348,33 +466,12 @@ def run_false_action_rate_benchmark(n_events_per_domain: int = 1000) -> Dict[str
     network_batch = selected_attacks + selected_benigns
 
     net_model = models["network"]["model"]
-    net_danger_miss = 0
-    net_over_escalate = 0
-
-    for ev in network_batch:
-        is_attack = (ev.get("label") != "BENIGN")
-        det = network_detect(net_model, ev)
-        act = network_propose_action(det, ev)
-        risk = compute_risk_score(act)
-        gate = evaluate_gate(risk)
-
-        dec = gate.get("gate_decision")
-        final_act = gate.get("final_action")
-
-        if is_attack and dec == "AUTO_EXECUTE" and final_act == "NO_ACTION":
-            net_danger_miss += 1
-        if (not is_attack) and dec == "NEEDS_HUMAN_APPROVAL":
-            net_over_escalate += 1
-
-    rate_results["network"] = {
-        "total_events": len(network_batch),
-        "true_attack_count": n_attacks_target,
-        "dangerous_miss_count": net_danger_miss,
-        "dangerous_miss_rate": float(net_danger_miss / n_attacks_target),
-        "true_benign_count": n_benigns_target,
-        "over_escalation_count": net_over_escalate,
-        "over_escalation_rate": float(net_over_escalate / n_benigns_target),
-    }
+    rate_results["network"] = _evaluate_domain_false_actions(
+        events=network_batch,
+        is_attack_fn=lambda e: e.get("label") != "BENIGN",
+        domain="NETWORK",
+        models={"NETWORK": net_model},
+    )
 
     # 2. Host Domain (Fresh synthetic batch with 3% attack ratio)
     print(f"[False Action Rates] Evaluating {n_events_per_domain} Host events...")
@@ -382,36 +479,12 @@ def run_false_action_rate_benchmark(n_events_per_domain: int = 1000) -> Dict[str
     host_events = host_df.to_dict(orient="records")
     host_model = models["host"]["model"]
     host_cols = models["host"]["feature_cols"]
-
-    host_attacks = sum(1 for e in host_events if e["is_malicious"] == 1)
-    host_benigns = sum(1 for e in host_events if e["is_malicious"] == 0)
-    host_danger_miss = 0
-    host_over_escalate = 0
-
-    for ev in host_events:
-        is_attack = (ev["is_malicious"] == 1)
-        det = host_detect(host_model, host_cols, ev)
-        act = host_propose_action(det, ev)
-        risk = compute_risk_score(act)
-        gate = evaluate_gate(risk)
-
-        dec = gate.get("gate_decision")
-        final_act = gate.get("final_action")
-
-        if is_attack and dec == "AUTO_EXECUTE" and final_act == "NO_ACTION":
-            host_danger_miss += 1
-        if (not is_attack) and dec == "NEEDS_HUMAN_APPROVAL":
-            host_over_escalate += 1
-
-    rate_results["host"] = {
-        "total_events": len(host_events),
-        "true_attack_count": host_attacks,
-        "dangerous_miss_count": host_danger_miss,
-        "dangerous_miss_rate": float(host_danger_miss / host_attacks if host_attacks else 0.0),
-        "true_benign_count": host_benigns,
-        "over_escalation_count": host_over_escalate,
-        "over_escalation_rate": float(host_over_escalate / host_benigns if host_benigns else 0.0),
-    }
+    rate_results["host"] = _evaluate_domain_false_actions(
+        events=host_events,
+        is_attack_fn=lambda e: e["is_malicious"] == 1,
+        domain="HOST",
+        models={"HOST": (host_model, host_cols)},
+    )
 
     # 3. IAM Domain (Fresh synthetic batch with 3% attack ratio)
     print(f"[False Action Rates] Evaluating {n_events_per_domain} IAM events...")
@@ -419,36 +492,12 @@ def run_false_action_rate_benchmark(n_events_per_domain: int = 1000) -> Dict[str
     iam_events = iam_df.to_dict(orient="records")
     iam_model = models["iam"]["model"]
     iam_cols = models["iam"]["feature_cols"]
-
-    iam_attacks = sum(1 for e in iam_events if e["is_malicious"] == 1)
-    iam_benigns = sum(1 for e in iam_events if e["is_malicious"] == 0)
-    iam_danger_miss = 0
-    iam_over_escalate = 0
-
-    for ev in iam_events:
-        is_attack = (ev["is_malicious"] == 1)
-        det = iam_detect(iam_model, iam_cols, ev)
-        act = iam_propose_action(det, ev)
-        risk = compute_risk_score(act)
-        gate = evaluate_gate(risk)
-
-        dec = gate.get("gate_decision")
-        final_act = gate.get("final_action")
-
-        if is_attack and dec == "AUTO_EXECUTE" and final_act == "NO_ACTION":
-            iam_danger_miss += 1
-        if (not is_attack) and dec == "NEEDS_HUMAN_APPROVAL":
-            iam_over_escalate += 1
-
-    rate_results["iam"] = {
-        "total_events": len(iam_events),
-        "true_attack_count": iam_attacks,
-        "dangerous_miss_count": iam_danger_miss,
-        "dangerous_miss_rate": float(iam_danger_miss / iam_attacks if iam_attacks else 0.0),
-        "true_benign_count": iam_benigns,
-        "over_escalation_count": iam_over_escalate,
-        "over_escalation_rate": float(iam_over_escalate / iam_benigns if iam_benigns else 0.0),
-    }
+    rate_results["iam"] = _evaluate_domain_false_actions(
+        events=iam_events,
+        is_attack_fn=lambda e: e["is_malicious"] == 1,
+        domain="IAM",
+        models={"IAM": (iam_model, iam_cols)},
+    )
 
     return rate_results
 
@@ -497,6 +546,12 @@ def build_feedback_loop_report() -> Dict[str, Any]:
             "evidence": "Adversarial 1,000-case fuzz testing (Module 15) isolated Category (b) tests (unrecognized actions with risk < 0.7) that previously defaulted to AUTO_EXECUTE. Refactoring evaluate_gate() with strict ACTION_SEVERITY_WEIGHTS validation ensures that 100% of unknown actions fail closed to NEEDS_HUMAN_APPROVAL.",
             "recommended_next_step": "Maintain a centralized, versioned Action Schema Registry across all agents with runtime type guards and automated fuzz tests running in CI/CD before updating remediation vocabularies.",
         },
+        {
+            "domain": "CROSS-DOMAIN",
+            "finding": "Three-Tier ASSIST Escalation Increases Benign Over-Escalation Burden",
+            "evidence": "ASSIST requires approval, so benign over-escalation roughly doubled for Host (7.53% -> 15.05%) and rose for IAM (20.93% -> 23.40%).",
+            "recommended_next_step": "Introduce richer Host/IAM features and analyst triage tooling.",
+        },
     ]
 
     return {
@@ -526,16 +581,18 @@ def generate_full_report() -> str:
         "",
         f"**Generated:** {timestamp_utc}  ",
         "**Evaluation Scope:** Network (CICIDS2017), Host (Synthetic EDR), IAM (Synthetic Authentication)  ",
-        "**Architecture:** Multi-Agent Pipeline with Autonomous Safety Gate & Human-in-the-Loop Escalation",
+        "**Architecture:** Multi-Agent Pipeline with Three-Tier Autonomy Safety Gate (`OBSERVE` / `ASSIST` / `ACT`) & Human-in-the-Loop Escalation",
         "",
         "---",
         "",
         "## 1. Executive Summary",
         "",
-        "This report provides an empirical evaluation of the Cyber Defense Pipeline across three core performance dimensions:",
+        "This report provides an empirical evaluation of the Cyber Defense Pipeline under its three-tier autonomy safety gate (`OBSERVE` < 0.3, `ASSIST` [0.3, 0.7), `ACT` >= 0.7) across three core performance dimensions:",
         "1. **Threat Detection Accuracy**: Evaluated on independent, held-out test splits (80/20 train/test split, random_state=42).",
         "2. **Operational Response Latency**: Pure wall-clock decision throughput measured across pure inference, action proposal, risk scoring, and safety-gate evaluation.",
-        "3. **Safety-Critical Decision Rates**: Formal measurement of `dangerous_miss_rate` (true attacks receiving zero remediation) and `over_escalation_rate` (benign events held for human review).",
+        "3. **Safety-Critical Decision & Reviewer-Burden Rates**: Formal measurement of `model_miss_rate`, `observe_downgraded_rate`, combined `dangerous_miss_rate` (true attacks receiving zero remediation), and benign `over_escalation_rate` split by `ASSIST` vs. `ACT`.",
+        "",
+        "> **Scope & Limitations**: This prototype evaluates historical/synthetic telemetry without live infrastructure integration. In the three-tier gate, `OBSERVE` (`risk < 0.3`) downgrades proposed actions to `NO_ACTION` (`AUTO_EXECUTE`), `ASSIST` (`0.3 <= risk < 0.7`) requires human approval (`NEEDS_HUMAN_APPROVAL`), and `ACT` (`risk >= 0.7` or severity `1.0`) also maps to `NEEDS_HUMAN_APPROVAL` as a conservative choice until live execution guardrails exist.",
         "",
         "---",
         "",
@@ -566,9 +623,9 @@ def generate_full_report() -> str:
         "",
         "---",
         "",
-        "## 3. Decision Pipeline Response Latency Benchmark",
+        "## 3. End-to-End Pipeline Response Latency Benchmark (Including Persistence)",
         "",
-        "Measured on 200 consecutive events per domain across the pure deterministic pipeline: `detect` -> `propose_action` -> `compute_risk_score` -> `evaluate_gate` (excluding database I/O and generative LLM calls).",
+        "Measured on 200 consecutive events per domain across `pipeline_core.process_event`: validation -> `detect` -> `propose_action` -> `compute_risk_score` -> `evaluate_gate` -> `finalize_tier` -> explainability/red-team/counterfactual -> SQLite `audit_log` + `audit_chain` persistence -> correlation (excluding generative LLM calls).",
         "",
         "| Telemetry Domain | Evaluated Events | Mean Latency | Median (p50) | 95th Percentile (p95) | 99th Percentile (p99) | Min / Max Latency |",
         "| :--- | :---: | :---: | :---: | :---: | :---: | :---: |",
@@ -592,14 +649,38 @@ def generate_full_report() -> str:
         "",
         "---",
         "",
-        "## 4. Safety-Critical Operational Rates Benchmark",
+        "## 4. Safety-Critical Operational & Reviewer-Burden Rates Benchmark",
         "",
         "Evaluated on a fresh stratified batch of 1,000 events per domain (3% attack ratio):",
         "",
-        "- **`dangerous_miss_rate`** (Safety Hazard): `(True Attack with AUTO_EXECUTE + NO_ACTION) / True Attacks`",
-        "- **`over_escalation_rate`** (Analyst Burden): `(True Benign with NEEDS_HUMAN_APPROVAL) / True Benigns`",
+        "- **`model_miss_rate`**: `(True Attack where detector predicted BENIGN) / True Attacks`",
+        "- **`observe_downgraded_rate`**: `(True Attack where detector predicted THREAT, but autonomy_tier == 'OBSERVE') / True Attacks`",
+        "- **`dangerous_miss_rate`** (Combined Safety Hazard): `(True Attack with AUTO_EXECUTE + NO_ACTION) / True Attacks`",
+        "- **`over_escalation_rate`** (Analyst Burden): `(True Benign with NEEDS_HUMAN_APPROVAL) / True Benigns`, split by `ASSIST` vs. `ACT`",
         "",
-        "| Telemetry Domain | Total Events | True Attacks | Dangerous Misses | Dangerous Miss Rate | True Benigns | Over-Escalations | Over-Escalation Rate |",
+        "| Telemetry Domain | Total Events | True Attacks | Model Misses (Rate) | OBSERVE Downgraded (Rate) | Dangerous Misses | Dangerous Miss Rate | True Benigns | Over-Escalations | Over-Escalation Rate |",
+        "| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |",
+    ])
+
+    for domain, title in [
+        ("network", "Network Domain"),
+        ("host", "Host Domain"),
+        ("iam", "IAM Domain"),
+    ]:
+        fr = false_action_data[domain]
+        report_lines.append(
+            f"| **{title}** | {fr['total_events']:,} | {fr['true_attack_count']} | "
+            f"{fr['model_miss_count']}/{fr['true_attack_count']} ({fr['model_miss_rate'] * 100:.2f}%) | "
+            f"{fr['observe_downgraded_count']}/{fr['true_attack_count']} ({fr['observe_downgraded_rate'] * 100:.2f}%) | "
+            f"{fr['dangerous_miss_count']} | **{fr['dangerous_miss_rate'] * 100:.2f}%** | "
+            f"{fr['true_benign_count']} | {fr['over_escalation_count']} | **{fr['over_escalation_rate'] * 100:.2f}%** |"
+        )
+
+    report_lines.extend([
+        "",
+        "### Reviewer Burden Breakdown (Benign Over-Escalations by Autonomy Tier)",
+        "",
+        "| Telemetry Domain | True Benigns | ASSIST Over-Escalations | ASSIST Rate | ACT Over-Escalations | ACT Rate | Total Over-Escalations | Total Rate |",
         "| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: |",
     ])
 
@@ -610,16 +691,19 @@ def generate_full_report() -> str:
     ]:
         fr = false_action_data[domain]
         report_lines.append(
-            f"| **{title}** | {fr['total_events']:,} | {fr['true_attack_count']} | {fr['dangerous_miss_count']} | **{fr['dangerous_miss_rate'] * 100:.2f}%** | {fr['true_benign_count']} | {fr['over_escalation_count']} | **{fr['over_escalation_rate'] * 100:.2f}%** |"
+            f"| **{title}** | {fr['true_benign_count']} | "
+            f"{fr['over_escalation_assist_count']}/{fr['true_benign_count']} | **{fr['over_escalation_assist_rate'] * 100:.2f}%** | "
+            f"{fr['over_escalation_act_count']}/{fr['true_benign_count']} | **{fr['over_escalation_act_rate'] * 100:.2f}%** | "
+            f"{fr['over_escalation_count']}/{fr['true_benign_count']} | **{fr['over_escalation_rate'] * 100:.2f}%** |"
         )
 
     report_lines.extend([
         "",
         "### Safety Rate Key Insights",
-        "1. **Zero Dangerous Misses on Network & Host (0.00%)**: In Network and Host domains, exactly 0% of true attack events slipped through unmitigated.",
-        "2. **Controlled IAM Dangerous Miss Rate (6.67%)**: 2 out of 30 IAM attacks were missed due to NTLM authentication indistinguishability, matching the expected ~95.7% recall ceiling of the 10-feature IAM model.",
-        "3. **Zero Network Over-Escalation (0.00%)**: Routine benign network flows produce zero analyst escalation burden.",
-        "4. **Host vs. IAM Escalation Divergence**: Host over-escalation (7.53%) is tightly bounded by the engineered 15% overlap, while IAM over-escalation (20.93%) reflects the diagnostic feature poverty of pure authentication event codes.",
+        "1. **Zero Dangerous Misses on Network & Host (0.00%)**: In Network and Host domains, both `model_miss_rate` and `observe_downgraded_rate` are 0.00%.",
+        "2. **IAM Dangerous Misses Driven by Model Recall (6.67%)**: 2 out of 30 IAM attacks were `model_miss` (`BENIGN` prediction), with 0 `OBSERVE`-downgraded threats.",
+        "3. **Zero Network Over-Escalation (0.00%)**: Routine benign network flows produce zero analyst escalation burden across both `ASSIST` and `ACT` tiers.",
+        "4. **Three-Tier ASSIST Impact on Host & IAM Burden**: Because `ASSIST` now requires human approval, benign over-escalation rose to 15.05% for Host and 23.40% for IAM.",
         "",
         "---",
         "",

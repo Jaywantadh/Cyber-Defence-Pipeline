@@ -44,6 +44,7 @@ from modules.iam_dataset_generator import (
     load_synthetic_iam_events,
 )
 from modules.iam_detection import detect, prepare_training_data, train_model
+from modules.policy import get_active as get_active_policy
 from modules.risk_engine import compute_risk_score
 from modules.safety_gate import evaluate_gate
 
@@ -88,6 +89,8 @@ def propose_action(
             "event_id": event_id,
             "action": "NO_ACTION",
             "reason": "Authentication activity classified as benign",
+            "asset_id": event.get("target_computer"),
+            "target": f"{event.get('user', '')}@{event.get('target_computer', '')}",
         }
 
     # 2. Threat authentication: select action based on whether authentication succeeded
@@ -97,11 +100,19 @@ def propose_action(
 
     # Inversion rationale: A SUCCESSFUL threat means active unauthorized access (breach) -> RESET_CREDENTIALS.
     # A FAILED threat means the attempt was blocked -> FLAG_FOR_REVIEW.
+    min_rev_conf = float(get_active_policy().get("reversible_proposal_min_confidence", 0.90))
     if auth_result == "SUCCESS":
         action = "RESET_CREDENTIALS"
         reason = (
             f"Successful unauthorized authentication detected ({auth_type}/{logon_type}/{auth_result}); "
             f"compromised credentials require immediate invalidation."
+        )
+    elif confidence >= min_rev_conf:
+        action = "REQUIRE_MFA_STEPUP"
+        reason = (
+            f"Failed suspicious authentication attempt ({auth_type}/{logon_type}/{auth_result}, "
+            f"confidence={confidence:.4f} >= {min_rev_conf}); "
+            f"proposing reversible MFA step-up."
         )
     else:
         action = "FLAG_FOR_REVIEW"
@@ -115,6 +126,8 @@ def propose_action(
         "action": action,
         "reason": reason,
         "detection_confidence": confidence,
+        "asset_id": event.get("target_computer"),
+        "target": f"{event.get('user', '')}@{event.get('target_computer', '')}",
     }
 
 

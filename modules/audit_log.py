@@ -20,6 +20,15 @@ PROJECT_ROOT = Path(__file__).resolve().parent.parent
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
+from modules.audit_chain import append_event, build_decision_payload, ensure_chain_table
+from modules.sim_environment import ensure_sim_tables
+
+VALID_OVERRIDES_BY_DOMAIN: Dict[str, set[str]] = {
+    "NETWORK": {"ISOLATE_FLOW", "FLAG_FOR_REVIEW"},
+    "HOST": {"TERMINATE_PROCESS", "FLAG_FOR_REVIEW"},
+    "IAM": {"RESET_CREDENTIALS", "FLAG_FOR_REVIEW"},
+}
+
 
 def _resolve_db_path(db_path: Union[str, Path]) -> Path:
     """Resolves relative database paths relative to the project root directory."""
@@ -86,7 +95,14 @@ def init_db(db_path: Union[str, Path] = "logs/audit.db") -> str:
                 human_decision_timestamp TEXT,
                 campaign_id TEXT,
                 campaign_stage TEXT,
-                autonomy_tier TEXT
+                autonomy_tier TEXT,
+                d3fend_corrective_id TEXT,
+                asset_id TEXT,
+                asset_factor REAL,
+                target_entity TEXT,
+                human_analyst_id TEXT,
+                human_note TEXT,
+                human_override_action TEXT
             )
             """
         )
@@ -109,7 +125,34 @@ def init_db(db_path: Union[str, Path] = "logs/audit.db") -> str:
             cursor.execute("ALTER TABLE audit_log ADD COLUMN campaign_stage TEXT")
         if "autonomy_tier" not in columns:
             cursor.execute("ALTER TABLE audit_log ADD COLUMN autonomy_tier TEXT")
+        if "d3fend_corrective_id" not in columns:
+            cursor.execute("ALTER TABLE audit_log ADD COLUMN d3fend_corrective_id TEXT")
+        if "asset_id" not in columns:
+            cursor.execute("ALTER TABLE audit_log ADD COLUMN asset_id TEXT")
+        if "asset_factor" not in columns:
+            cursor.execute("ALTER TABLE audit_log ADD COLUMN asset_factor REAL")
+        if "target_entity" not in columns:
+            cursor.execute("ALTER TABLE audit_log ADD COLUMN target_entity TEXT")
+        if "human_analyst_id" not in columns:
+            cursor.execute("ALTER TABLE audit_log ADD COLUMN human_analyst_id TEXT")
+        if "human_note" not in columns:
+            cursor.execute("ALTER TABLE audit_log ADD COLUMN human_note TEXT")
+        if "human_override_action" not in columns:
+            cursor.execute("ALTER TABLE audit_log ADD COLUMN human_override_action TEXT")
 
+        cursor.execute("CREATE INDEX IF NOT EXISTS idx_audit_log_timestamp ON audit_log(timestamp)")
+        cursor.execute("CREATE INDEX IF NOT EXISTS idx_audit_log_autonomy_tier ON audit_log(autonomy_tier)")
+        cursor.execute("CREATE INDEX IF NOT EXISTS idx_audit_log_source_agent ON audit_log(source_agent)")
+        cursor.execute("CREATE INDEX IF NOT EXISTS idx_audit_log_human_decision ON audit_log(human_decision)")
+        cursor.execute(
+            "CREATE INDEX IF NOT EXISTS idx_audit_log_analytics_cover ON audit_log("
+            "timestamp, source_agent, autonomy_tier, risk_level, gate_decision, "
+            "human_decision, detection_prediction, risk_score, mitre_technique_id, "
+            "asset_id, human_decision_timestamp)"
+        )
+
+        ensure_chain_table(conn)
+        ensure_sim_tables(conn)
         conn.commit()
         return str(journal_mode)
 
@@ -127,6 +170,8 @@ def log_decision(
     campaign_id: Optional[str] = None,
     campaign_stage: Optional[str] = None,
     autonomy_tier: Optional[str] = None,
+    d3fend_corrective_id: Optional[str] = None,
+    target_entity: Optional[str] = None,
 ) -> int:
     """Inserts a complete end-to-end decision trail into the audit database.
 
@@ -163,82 +208,144 @@ def log_decision(
     int
         The auto-generated primary key ID of the inserted row.
     """
-    now_utc = datetime.now(timezone.utc).isoformat()
+    from modules.clock import utc_now_iso
+
+    now_utc = utc_now_iso()
     gate_decision = gate_result.get("gate_decision")
     if autonomy_tier is None:
         autonomy_tier = gate_result.get("autonomy_tier")
+
+    asset_ctx = risk_result.get("asset_context") or {}
+    asset_id = asset_ctx.get("asset_id")
+    asset_factor = asset_ctx.get("factor")
+    if target_entity is None:
+        target_entity = action_proposal.get("target")
 
     # Workflow rule: escalated decisions start in PENDING state; auto-executed actions require no human tracking
     human_decision = "PENDING" if gate_decision == "NEEDS_HUMAN_APPROVAL" else None
     human_decision_timestamp = None
 
     with get_connection(db_path) as conn:
-        cursor = conn.cursor()
-        cursor.execute(
-            """
-            INSERT INTO audit_log (
-                event_id,
-                timestamp,
-                true_label,
-                detection_prediction,
-                detection_confidence,
-                proposed_action,
-                risk_score,
-                risk_level,
-                gate_decision,
-                final_action,
-                gate_reason,
-                source_agent,
-                llm_explanation,
-                mitre_technique_id,
-                human_decision,
-                human_decision_timestamp,
-                campaign_id,
-                campaign_stage,
-                autonomy_tier
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-            """,
-            (
-                event["event_id"],
-                now_utc,
-                event.get("label"),
-                detection_result.get("prediction"),
-                detection_result.get("confidence"),
-                action_proposal.get("action"),
-                risk_result.get("risk_score"),
-                risk_result.get("risk_level"),
-                gate_decision,
-                gate_result.get("final_action"),
-                gate_result.get("gate_reason"),
-                source_agent,
-                llm_explanation,
-                mitre_technique_id,
-                human_decision,
-                human_decision_timestamp,
-                campaign_id,
-                campaign_stage,
-                autonomy_tier,
-            ),
-        )
-        conn.commit()
-        return cursor.lastrowid
+        conn.execute("BEGIN IMMEDIATE")
+        try:
+            cursor = conn.cursor()
+            row_values = {
+                "event_id": event["event_id"],
+                "timestamp": now_utc,
+                "true_label": event.get("label"),
+                "detection_prediction": detection_result.get("prediction"),
+                "detection_confidence": detection_result.get("confidence"),
+                "proposed_action": action_proposal.get("action"),
+                "risk_score": risk_result.get("risk_score"),
+                "risk_level": risk_result.get("risk_level"),
+                "gate_decision": gate_decision,
+                "final_action": gate_result.get("final_action"),
+                "gate_reason": gate_result.get("gate_reason"),
+                "source_agent": source_agent,
+                "llm_explanation": llm_explanation,
+                "mitre_technique_id": mitre_technique_id,
+                "campaign_id": campaign_id,
+                "campaign_stage": campaign_stage,
+                "autonomy_tier": autonomy_tier,
+                "d3fend_corrective_id": d3fend_corrective_id,
+                "asset_id": asset_id,
+                "asset_factor": asset_factor,
+                "target_entity": target_entity,
+            }
+            cursor.execute(
+                """
+                INSERT INTO audit_log (
+                    event_id,
+                    timestamp,
+                    true_label,
+                    detection_prediction,
+                    detection_confidence,
+                    proposed_action,
+                    risk_score,
+                    risk_level,
+                    gate_decision,
+                    final_action,
+                    gate_reason,
+                    source_agent,
+                    llm_explanation,
+                    mitre_technique_id,
+                    human_decision,
+                    human_decision_timestamp,
+                    campaign_id,
+                    campaign_stage,
+                    autonomy_tier,
+                    d3fend_corrective_id,
+                    asset_id,
+                    asset_factor,
+                    target_entity
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    row_values["event_id"],
+                    row_values["timestamp"],
+                    row_values["true_label"],
+                    row_values["detection_prediction"],
+                    row_values["detection_confidence"],
+                    row_values["proposed_action"],
+                    row_values["risk_score"],
+                    row_values["risk_level"],
+                    row_values["gate_decision"],
+                    row_values["final_action"],
+                    row_values["gate_reason"],
+                    row_values["source_agent"],
+                    row_values["llm_explanation"],
+                    row_values["mitre_technique_id"],
+                    human_decision,
+                    human_decision_timestamp,
+                    row_values["campaign_id"],
+                    row_values["campaign_stage"],
+                    row_values["autonomy_tier"],
+                    row_values["d3fend_corrective_id"],
+                    row_values["asset_id"],
+                    row_values["asset_factor"],
+                    row_values["target_entity"],
+                ),
+            )
+            row_id = int(cursor.lastrowid)
+            append_event(
+                conn=conn,
+                event_type="DECISION",
+                ref_id=row_id,
+                payload=build_decision_payload(row_values, include_human=False),
+                ts=now_utc,
+            )
+            conn.commit()
+            return row_id
+        except Exception:
+            if conn.in_transaction:
+                conn.rollback()
+            raise
 
 
 def record_human_decision(
     row_id: int,
     decision: str,
     db_path: Union[str, Path] = "logs/audit.db",
+    analyst_id: str = "unattributed",
+    note: Optional[str] = None,
+    override_action: Optional[str] = None,
 ) -> bool:
-    """Records a human analyst's authorization or rejection of an escalated security decision.
+    """Records a human analyst's authorization, rejection, or override of an escalated decision.
 
     Parameters
     ----------
     row_id : int
         The primary key ID of the audit log record.
     decision : str
-        The human decision; must be strictly "APPROVED" or "REJECTED".
+        Must be strictly "APPROVED", "REJECTED", or "OVERRIDDEN".
     db_path : str or Path, optional
         Target SQLite database path.
+    analyst_id : str, optional
+        Analyst identifier (default: "unattributed").
+    note : str, optional
+        Optional analyst rationale note.
+    override_action : str, optional
+        Required when decision == "OVERRIDDEN"; must be valid for the row's domain.
 
     Returns
     -------
@@ -249,12 +356,14 @@ def record_human_decision(
     Raises
     ------
     ValueError
-        If decision is not strictly 'APPROVED' or 'REJECTED'.
+        If decision is invalid, or if decision == "OVERRIDDEN" with missing/invalid override_action.
     """
-    if decision not in ("APPROVED", "REJECTED"):
+    if decision not in ("APPROVED", "REJECTED", "OVERRIDDEN"):
         raise ValueError(
-            f"Invalid human decision '{decision}'. Decision must be exactly 'APPROVED' or 'REJECTED'."
+            f"Invalid human decision '{decision}'. Decision must be 'APPROVED', 'REJECTED', or 'OVERRIDDEN'."
         )
+    if decision == "OVERRIDDEN" and not override_action:
+        raise ValueError("override_action is required when decision == 'OVERRIDDEN'.")
 
     resolved_path = _resolve_db_path(db_path)
     if not resolved_path.exists():
@@ -263,33 +372,70 @@ def record_human_decision(
 
     with get_connection(resolved_path) as conn:
         conn.row_factory = sqlite3.Row
-        cursor = conn.cursor()
-        cursor.execute("SELECT id, human_decision FROM audit_log WHERE id = ?", (row_id,))
-        row = cursor.fetchone()
+        conn.execute("BEGIN IMMEDIATE")
+        try:
+            cursor = conn.cursor()
+            cursor.execute("SELECT id, human_decision, source_agent FROM audit_log WHERE id = ?", (row_id,))
+            row = cursor.fetchone()
 
-        if row is None:
-            print(f"Warning: Audit log row with ID {row_id} not found.")
-            return False
+            if row is None:
+                conn.rollback()
+                print(f"Warning: Audit log row with ID {row_id} not found.")
+                return False
 
-        current_decision = row["human_decision"]
-        if current_decision != "PENDING":
-            print(
-                f"Warning: Audit log row {row_id} already has decision '{current_decision}'. "
-                f"Cannot overwrite with '{decision}' (idempotency guard enforced)."
+            current_decision = row["human_decision"]
+            if current_decision != "PENDING":
+                conn.rollback()
+                print(
+                    f"Warning: Audit log row {row_id} already has decision '{current_decision}'. "
+                    f"Cannot overwrite with '{decision}' (idempotency guard enforced)."
+                )
+                return False
+
+            if decision == "OVERRIDDEN":
+                domain = str(row["source_agent"] or "NETWORK").upper()
+                allowed = VALID_OVERRIDES_BY_DOMAIN.get(domain, set())
+                if override_action not in allowed:
+                    conn.rollback()
+                    raise ValueError(
+                        f"Invalid override_action '{override_action}' for domain '{domain}'. "
+                        f"Allowed: {sorted(allowed)}"
+                    )
+
+            from modules.clock import utc_now_iso
+
+            now_utc = utc_now_iso()
+            cursor.execute(
+                """
+                UPDATE audit_log
+                SET human_decision = ?,
+                    human_decision_timestamp = ?,
+                    human_analyst_id = ?,
+                    human_note = ?,
+                    human_override_action = ?
+                WHERE id = ?
+                """,
+                (decision, now_utc, analyst_id, note, override_action, row_id),
             )
-            return False
-
-        now_utc = datetime.now(timezone.utc).isoformat()
-        cursor.execute(
-            """
-            UPDATE audit_log
-            SET human_decision = ?, human_decision_timestamp = ?
-            WHERE id = ?
-            """,
-            (decision, now_utc, row_id),
-        )
-        conn.commit()
-        return True
+            append_event(
+                conn=conn,
+                event_type="HUMAN_DECISION",
+                ref_id=row_id,
+                payload={
+                    "human_decision": decision,
+                    "human_decision_timestamp": now_utc,
+                    "analyst_id": analyst_id,
+                    "note": note,
+                    "override_action": override_action,
+                },
+                ts=now_utc,
+            )
+            conn.commit()
+            return True
+        except Exception:
+            if conn.in_transaction:
+                conn.rollback()
+            raise
 
 
 def get_pending_approvals(

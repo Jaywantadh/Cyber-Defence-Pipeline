@@ -24,6 +24,9 @@ if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
 from modules.audit_log import init_db, log_decision
+from modules.autonomy import finalize_tier
+from modules.notifier import notify
+from modules.pipeline_core import process_event
 from modules.dataset_loader import load_raw_data
 from modules.detection import detect as network_detect
 from modules.host_agent import propose_action as host_propose_action
@@ -78,7 +81,37 @@ def run_agent_pipeline(
     """
     event_id = event.get("event_id")
     try:
-        # Flexible invocation of detect_fn supporting 2-arg or 3-arg signatures
+        standard_detects = (network_detect, host_detect, iam_detect)
+        standard_proposes = (network_propose_action, host_propose_action, iam_propose_action)
+        if model is not None and detect_fn in standard_detects and propose_fn in standard_proposes:
+            res = process_event(
+                source_agent,
+                event,
+                models={source_agent: model},
+                db_path=db_path,
+                source="coordinator",
+            )
+            det_result = res["detection"]
+            action_proposal = res["proposal"]
+            risk_result = res["risk"]
+            gate_result = res["gate"]
+            final_act = gate_result.get("final_action", action_proposal.get("action"))
+            return {
+                "event_id": event_id,
+                "source_agent": source_agent,
+                "true_label": event.get("label"),
+                "detection_prediction": det_result.get("prediction"),
+                "detection_confidence": det_result.get("confidence"),
+                "action": final_act,
+                "proposed_action": action_proposal.get("action"),
+                "final_action": final_act,
+                "risk_score": risk_result.get("risk_score"),
+                "risk_level": risk_result.get("risk_level"),
+                "gate_decision": gate_result.get("gate_decision"),
+                "gate_reason": gate_result.get("gate_reason"),
+            }
+
+        # Flexible invocation of custom detect_fn supporting 2-arg or 3-arg signatures
         sig = inspect.signature(detect_fn)
         num_params = len(sig.parameters)
         if num_params >= 3:
@@ -94,6 +127,15 @@ def run_agent_pipeline(
         action_proposal = propose_fn(det_result, event)
         risk_result = compute_risk_score(action_proposal)
         gate_result = evaluate_gate(risk_result)
+        gate_result = finalize_tier(
+            gate_result,
+            risk_result,
+            db_path=db_path,
+            domain=source_agent,
+            event=event,
+            detection=det_result,
+            proposal=action_proposal,
+        )
 
         log_decision(
             event=event,
@@ -104,6 +146,19 @@ def run_agent_pipeline(
             source_agent=source_agent,
             db_path=db_path,
         )
+
+        if gate_result.get("autonomy_tier") == "ASSIST" and risk_result.get("risk_level") == "HIGH":
+            notify(
+                "ESCALATION_HIGH",
+                context={
+                    "event_id": event_id,
+                    "source": source_agent,
+                    "action": gate_result.get("final_action"),
+                    "risk_level": risk_result.get("risk_level"),
+                    "tier": "ASSIST",
+                },
+                db_path=db_path,
+            )
 
         final_act = gate_result.get("final_action", action_proposal.get("action"))
         return {
@@ -224,21 +279,13 @@ def run_coordinated_batch(
     # 1. Initialize audit database once
     init_db(db_path)
 
-    # 2. Paths
-    network_model_path = PROJECT_ROOT / "models" / "threat_detector.pkl"
-    host_model_path = PROJECT_ROOT / "models" / "host_detector.pkl"
-    iam_model_path = PROJECT_ROOT / "models" / "iam_detector.pkl"
-    network_csv_path = PROJECT_ROOT / "data" / "raw" / "Tuesday-WorkingHours.pcap_ISCX.csv"
+    # Load models with n_jobs=1 for single-event inference
+    from modules.model_loader import load_models
 
-    # Verify models
-    for m_path in [network_model_path, host_model_path, iam_model_path]:
-        if not m_path.exists():
-            raise FileNotFoundError(f"Required model not found: {m_path}")
-
-    # Load models
-    network_model = joblib.load(network_model_path)
-    host_model = joblib.load(host_model_path)
-    iam_model = joblib.load(iam_model_path)
+    loaded = load_models(models_dir=PROJECT_ROOT / "models", n_jobs=1)
+    network_model = loaded["NETWORK"]
+    host_model = loaded["HOST"][0]
+    iam_model = loaded["IAM"][0]
 
     # 3. Load & Sample Feeds
     # 3a. Network events (stratified from raw PCAP dataset)

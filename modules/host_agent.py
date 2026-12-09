@@ -25,16 +25,20 @@ if str(PROJECT_ROOT) not in sys.path:
 
 from modules.host_dataset_generator import (
     ATTACK_PROCESS_PAIRS,
+    INJECTION_PROCESS_PAIRS,
+    INJECTION_VARIED_PAIRS,
     generate_host_events,
     load_synthetic_host_events,
 )
 from modules.host_detection import detect, prepare_training_data, train_model
+from modules.policy import get_active as get_active_policy
 from modules.risk_engine import compute_risk_score
 from modules.safety_gate import evaluate_gate
 
-# High-severity office application parents and interactive script interpreters
-OFFICE_APP_PARENTS: Set[str] = {"winword.exe", "excel.exe", "acrobat.exe"}
-HIGH_SEVERITY_PROCESSES: Set[str] = {"powershell.exe", "cmd.exe"}
+# High-severity (parent_process, process_name) pairs indicating injection-style execution,
+# including varied-parent pairs. Modelling choice for synthetic host telemetry so
+# propose_action() relies strictly on observable process-tree fields, never ground-truth labels.
+HOST_HIGH_SEVERITY_PAIRS: Set[tuple] = frozenset(INJECTION_PROCESS_PAIRS + INJECTION_VARIED_PAIRS)
 
 
 def propose_action(
@@ -76,25 +80,29 @@ def propose_action(
             "event_id": event_id,
             "action": "NO_ACTION",
             "reason": "Process activity classified as benign",
+            "asset_id": event.get("computer"),
+            "target": f"{event.get('computer', '')}|{event.get('process_name', '')}",
         }
 
-    # 2. Threat classification: select action based on severity indicators and label type
+    # 2. Threat classification: select action based strictly on observable process-tree pair
     process_name = str(event.get("process_name", ""))
     parent_process = str(event.get("parent_process", ""))
-    label = str(event.get("label", ""))
 
-    # High-severity indicator: shell execution from office apps (macro/injection pattern)
-    # or explicit SUSPICIOUS_PROCESS_INJECTION label
-    is_office_macro_injection = (
-        parent_process in OFFICE_APP_PARENTS and process_name in HIGH_SEVERITY_PROCESSES
-    )
-    is_high_severity = (label == "SUSPICIOUS_PROCESS_INJECTION") or is_office_macro_injection
+    is_high_severity = (parent_process, process_name) in HOST_HIGH_SEVERITY_PAIRS
 
+    min_rev_conf = float(get_active_policy().get("reversible_proposal_min_confidence", 0.90))
     if is_high_severity:
         action = "TERMINATE_PROCESS"
         reason = (
             f"High-severity process injection pattern: '{process_name}' spawned by "
             f"'{parent_process}' indicates active payload execution; immediate process termination proposed."
+        )
+    elif confidence >= min_rev_conf:
+        action = "SANDBOX_PROCESS"
+        reason = (
+            f"Suspicious host activity ('{process_name}' spawned by '{parent_process}', "
+            f"confidence={confidence:.4f} >= {min_rev_conf}); "
+            f"proposing reversible process sandboxing."
         )
     else:
         action = "FLAG_FOR_REVIEW"
@@ -108,6 +116,8 @@ def propose_action(
         "action": action,
         "reason": reason,
         "detection_confidence": confidence,
+        "asset_id": event.get("computer"),
+        "target": f"{event.get('computer', '')}|{process_name}",
     }
 
 

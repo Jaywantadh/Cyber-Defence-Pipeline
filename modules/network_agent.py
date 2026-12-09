@@ -18,6 +18,7 @@ if str(PROJECT_ROOT) not in sys.path:
 from modules.dataset_loader import load_raw_data
 from modules.detection import detect, prepare_training_data
 from modules.ingestion import normalize_events
+from modules.policy import get_active as get_active_policy
 
 # Named rate threshold for rule-based action proposal:
 # Empirical quantile analysis of 'Flow Packets/s' across combined attack samples
@@ -65,17 +66,26 @@ def propose_action(
             "event_id": event_id,
             "action": "NO_ACTION",
             "reason": "Traffic classified as benign",
+            "target": f"flow:{event_id}",
         }
 
     # 2. Threat traffic: determine candidate action based on Flow Packets/s rate
     features = event.get("features", {})
     flow_packets_s = features.get("Flow Packets/s", 0.0)
 
+    min_rev_conf = float(get_active_policy().get("reversible_proposal_min_confidence", 0.90))
     if flow_packets_s >= HIGH_RATE_THRESHOLD:
         action = "ISOLATE_FLOW"
         reason = (
             f"High-rate automated attack detected: Flow Packets/s of {flow_packets_s:,.2f} "
             f"is at or above median attack rate threshold ({HIGH_RATE_THRESHOLD:.5f} pkts/s)."
+        )
+    elif confidence >= min_rev_conf:
+        action = "RATE_LIMIT_FLOW"
+        reason = (
+            f"Low-rate suspicious flow detected (confidence={confidence:.4f} >= "
+            f"{min_rev_conf}); "
+            f"proposing reversible rate-limiting."
         )
     else:
         action = "FLAG_FOR_REVIEW"
@@ -89,6 +99,7 @@ def propose_action(
         "action": action,
         "reason": reason,
         "detection_confidence": confidence,
+        "target": f"flow:{event_id}",
     }
 
 

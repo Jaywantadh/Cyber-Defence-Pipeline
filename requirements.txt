@@ -5,3 +5,11 @@ streamlit
 sqlalchemy
 python-dotenv
 requests
+pytest
+fastapi
+uvicorn[standard]
+pydantic>=2.0
+pydantic-settings
+argon2-cffi
+PyJWT
+httpx
