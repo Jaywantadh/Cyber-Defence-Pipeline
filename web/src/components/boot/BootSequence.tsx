@@ -237,7 +237,7 @@ export function BootSequence({
         inset: previewMode ? undefined : 0,
         minHeight: previewMode ? "520px" : undefined,
         zIndex: 100,
-        backgroundColor: "#070b14",
+        backgroundColor: "var(--bg-ink)",
         display: "flex",
         flexDirection: "column",
         alignItems: "center",
@@ -299,7 +299,7 @@ export function BootSequence({
                 <span
                   className="mono"
                   style={{
-                    color: s.status === "error" ? "#fca5a5" : s.status === "done" ? "#e2e8f0" : "#94a3b8",
+                    color: s.status === "error" ? "var(--text-danger)" : s.status === "done" ? "var(--text-primary)" : "var(--text-secondary)",
                     overflow: "hidden",
                     textOverflow: "ellipsis",
                     whiteSpace: "nowrap",
@@ -309,7 +309,7 @@ export function BootSequence({
                 </span>
               </div>
               {s.detail && (
-                <span className="mono" style={{ color: s.status === "error" ? "#fca5a5" : "#94a3b8", flexShrink: 0 }}>
+                <span className="mono" style={{ color: s.status === "error" ? "var(--text-danger)" : "var(--text-secondary)", flexShrink: 0 }}>
                   {s.detail}
                 </span>
               )}

@@ -578,3 +578,20 @@ def test_decision_detail_ignores_legacy_llm_explanation_column(api_ctx):
     assert detail["llm_explanation"] == "CLEAN_INCIDENT_ANALYSIS_MARKER"
     assert detail["llm_groundedness"] == {"ok": True}
     assert "LEGACY_GROUND_TRUTH_MARKER" not in (detail["llm_explanation"] or "")
+
+
+def test_last_admin_cannot_be_disabled_or_demoted(api_ctx):
+    client, _, _, _ = api_ctx
+    assert _login(client, "admin", "StrongTestPassword!987").status_code == 200
+    users = client.get("/api/users").json()
+    admins = [u for u in users if u["role"] == "ADMIN" and not u["disabled"]]
+    assert len(admins) == 1
+    admin_id = admins[0]["id"]
+
+    r_dis = client.patch(f"/api/users/{admin_id}", json={"disabled": True}, headers=CSRF)
+    assert r_dis.status_code == 422
+    assert r_dis.json()["error"]["code"] == "LAST_ADMIN_GUARD"
+
+    r_dem = client.patch(f"/api/users/{admin_id}", json={"role": "ANALYST"}, headers=CSRF)
+    assert r_dem.status_code == 422
+    assert r_dem.json()["error"]["code"] == "LAST_ADMIN_GUARD"

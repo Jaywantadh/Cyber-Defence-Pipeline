@@ -155,7 +155,7 @@ export function IrisWordmark({
             fontWeight: 700,
             fontSize: `${Math.max(14, Math.round(size * 0.68))}px`,
             letterSpacing: "-0.04em",
-            color: monochrome ? "currentColor" : "#f1f5f9",
+            color: monochrome ? "currentColor" : "var(--text-primary)",
           }}
         >
           {BRAND.name}
@@ -164,7 +164,7 @@ export function IrisWordmark({
           <span
             style={{
               fontSize: "11px",
-              color: "#94a3b8",
+              color: "var(--text-secondary)",
               letterSpacing: "0.01em",
               marginTop: "2px",
             }}

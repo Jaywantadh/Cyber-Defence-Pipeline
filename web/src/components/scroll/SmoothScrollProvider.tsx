@@ -1,5 +1,6 @@
 "use client";
 
+import { usePreferences } from "@/lib/preferences";
 import Lenis from "lenis";
 import {
   createContext,
@@ -32,11 +33,12 @@ export function SmoothScrollProvider({
   children: ReactNode;
   disabled?: boolean;
 }) {
+  const { motionPref } = usePreferences();
   const lenisRef = useRef<Lenis | null>(null);
   const [enabled, setEnabled] = useState(false);
 
   useEffect(() => {
-    if (disabled || typeof window === "undefined") {
+    if (disabled || motionPref === "reduce" || typeof window === "undefined") {
       setEnabled(false);
       document.documentElement.dataset.lenisActive = "false";
       return;
@@ -90,7 +92,7 @@ export function SmoothScrollProvider({
       setEnabled(false);
       document.documentElement.dataset.lenisActive = "false";
     };
-  }, [disabled]);
+  }, [disabled, motionPref]);
 
   const stop = useCallback(() => {
     lenisRef.current?.stop();

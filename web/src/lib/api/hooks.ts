@@ -1,6 +1,6 @@
 "use client";
 
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { apiFetch } from "./client";
 import type {
   AnalyticsAssetsRiskResponse,
@@ -13,17 +13,36 @@ import type {
   AnalyticsSummaryResponse,
   AnalyticsTimeseriesResponse,
   AnalyticsWindow,
+  AssetsResponse,
+  AuditChainResponse,
   AuditHeadResponse,
   AuditVerifyResponse,
   AutonomyStatusResponse,
+  BulkDecideRequest,
+  BulkDecideResponse,
+  DecideRequest,
+  DecideResponse,
+  DecisionDetailResponse,
+  DecisionFilters,
   DecisionsListResponse,
+  IncidentDecideResponse,
+  IncidentDetailResponse,
+  IncidentsListResponse,
   LoginRequest,
+  NotificationsLogResponse,
   OutcomeMetricsResponse,
   OverviewResponse,
   PolicyStateResponse,
+  PolicyVersionsResponse,
+  QueueFilters,
   QueueResponse,
+  SimResetResponse,
+  SimStateResponse,
   SimulatorStatusResponse,
+  UndoResponse,
+  UserCreateRequest,
   UserOut,
+  UserPatchRequest,
 } from "./types";
 
 export const queryKeys = {
@@ -33,9 +52,21 @@ export const queryKeys = {
   autonomy: ["autonomy"] as const,
   auditHead: ["audit", "head"] as const,
   policy: ["policy"] as const,
+  policyVersions: ["policy", "versions"] as const,
+  notificationsLog: ["notifications", "log"] as const,
+  auditChain: (typeFilter?: string) => ["audit", "chain", typeFilter || "ALL"] as const,
+  evaluationLatest: ["evaluation", "latest"] as const,
+  evaluationStatus: ["evaluation", "status"] as const,
   simulator: ["simulator"] as const,
+  assets: ["assets"] as const,
+  simState: ["simulation", "state"] as const,
   decisions: (limit: number) => ["decisions", limit] as const,
+  decisionsInfinite: (filters: DecisionFilters) => ["decisions", "infinite", filters] as const,
+  decisionDetail: (id: number) => ["decisions", "detail", id] as const,
   queue: ["queue"] as const,
+  queueFiltered: (filters: QueueFilters) => ["queue", filters] as const,
+  incidents: (status?: string) => ["incidents", status || "ALL"] as const,
+  incidentDetail: (id: number) => ["incidents", "detail", id] as const,
   users: ["users"] as const,
   analyticsSummary: (window: AnalyticsWindow) => ["analytics", "summary", window] as const,
   analyticsTimeseries: (window: AnalyticsWindow, group: "tier" | "source" | "risk_level") =>
@@ -50,6 +81,17 @@ export const queryKeys = {
   analyticsOutcomes: (window: AnalyticsWindow) => ["analytics", "outcomes", window] as const,
   analyticsAssetsRisk: (window: AnalyticsWindow) => ["analytics", "assets-risk", window] as const,
 };
+
+function buildQs(params: Record<string, string | number | undefined | null>): string {
+  const sp = new URLSearchParams();
+  for (const [k, v] of Object.entries(params)) {
+    if (v !== undefined && v !== null && String(v).trim() !== "") {
+      sp.set(k, String(v).trim());
+    }
+  }
+  const s = sp.toString();
+  return s ? `?${s}` : "";
+}
 
 export function useMe(enabled = true) {
   return useQuery({
@@ -119,6 +161,85 @@ export function useSimulatorStatus() {
   return useQuery({
     queryKey: queryKeys.simulator,
     queryFn: () => apiFetch<SimulatorStatusResponse>("/api/simulator"),
+    refetchInterval: (q) => (q.state.data?.state === "RUNNING" ? 1000 : false),
+  });
+}
+
+export function useStartSimulator() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (body: Record<string, unknown>) =>
+      apiFetch<SimulatorStatusResponse>("/api/simulator/start", {
+        method: "POST",
+        body: JSON.stringify(body),
+      }),
+    onSuccess: (data) => {
+      qc.setQueryData(queryKeys.simulator, data);
+    },
+  });
+}
+
+export function usePauseSimulator() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: () => apiFetch<SimulatorStatusResponse>("/api/simulator/pause", { method: "POST" }),
+    onSuccess: (data) => qc.setQueryData(queryKeys.simulator, data),
+  });
+}
+
+export function useResumeSimulator() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: () => apiFetch<SimulatorStatusResponse>("/api/simulator/resume", { method: "POST" }),
+    onSuccess: (data) => qc.setQueryData(queryKeys.simulator, data),
+  });
+}
+
+export function useStopSimulator() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: () => apiFetch<SimulatorStatusResponse>("/api/simulator/stop", { method: "POST" }),
+    onSuccess: (data) => qc.setQueryData(queryKeys.simulator, data),
+  });
+}
+
+export function useBurstSimulator() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (body: { domain: "NETWORK" | "HOST" | "IAM"; count: number; seed?: number }) =>
+      apiFetch<Record<string, unknown>>("/api/simulator/burst", {
+        method: "POST",
+        body: JSON.stringify(body),
+      }),
+    onSuccess: () => {
+      void qc.invalidateQueries({ queryKey: queryKeys.simulator });
+      void qc.invalidateQueries({ queryKey: queryKeys.overview });
+    },
+  });
+}
+
+export function useAssets() {
+  return useQuery({
+    queryKey: queryKeys.assets,
+    queryFn: () => apiFetch<AssetsResponse>("/api/assets"),
+  });
+}
+
+export function useSimState() {
+  return useQuery({
+    queryKey: queryKeys.simState,
+    queryFn: () => apiFetch<SimStateResponse>("/api/simulation/state"),
+  });
+}
+
+export function useResetSimState() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: () => apiFetch<SimResetResponse>("/api/simulation/reset", { method: "POST" }),
+    onSuccess: () => {
+      void qc.invalidateQueries({ queryKey: queryKeys.assets });
+      void qc.invalidateQueries({ queryKey: queryKeys.simState });
+    },
   });
 }
 
@@ -161,10 +282,166 @@ export function useDecisions(limit = 15) {
   });
 }
 
-export function useQueue(limit = 50) {
+export function useInfiniteDecisions(filters: DecisionFilters, pageSize = 50) {
+  return useInfiniteQuery({
+    queryKey: queryKeys.decisionsInfinite(filters),
+    initialPageParam: undefined as number | undefined,
+    queryFn: ({ pageParam }) => {
+      const qs = buildQs({
+        source: filters.source,
+        risk_level: filters.risk_level,
+        autonomy_tier: filters.autonomy_tier,
+        human_decision: filters.human_decision,
+        asset: filters.asset,
+        campaign: filters.campaign,
+        incident: filters.incident,
+        date_from: filters.date_from,
+        date_to: filters.date_to,
+        search: filters.search,
+        cursor: pageParam,
+        limit: pageSize,
+      });
+      return apiFetch<DecisionsListResponse>(`/api/decisions${qs}`);
+    },
+    getNextPageParam: (lastPage) => lastPage.next_cursor ?? undefined,
+  });
+}
+
+export function useDecisionDetail(id: number | null) {
   return useQuery({
-    queryKey: queryKeys.queue,
-    queryFn: () => apiFetch<QueueResponse>(`/api/queue?limit=${limit}`),
+    queryKey: queryKeys.decisionDetail(id ?? -1),
+    queryFn: () => apiFetch<DecisionDetailResponse>(`/api/decisions/${id}`),
+    enabled: id !== null && id > 0,
+  });
+}
+
+export function useQueue(filters: QueueFilters = {}) {
+  const qs = buildQs({
+    source: filters.source,
+    risk_level: filters.risk_level,
+    asset: filters.asset,
+    campaign: filters.campaign,
+    incident: filters.incident,
+    tier: filters.tier,
+  });
+  return useQuery({
+    queryKey: queryKeys.queueFiltered(filters),
+    queryFn: () => apiFetch<QueueResponse>(`/api/queue${qs}`),
+  });
+}
+
+export function useDecideDecision() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: ({ auditId, body }: { auditId: number; body: DecideRequest }) =>
+      apiFetch<DecideResponse>(`/api/decisions/${auditId}/decide`, {
+        method: "POST",
+        body: JSON.stringify(body),
+      }),
+    onSuccess: (_, vars) => {
+      void qc.invalidateQueries({ queryKey: queryKeys.queue });
+      void qc.invalidateQueries({ queryKey: ["decisions"] });
+      void qc.invalidateQueries({ queryKey: queryKeys.decisionDetail(vars.auditId) });
+      void qc.invalidateQueries({ queryKey: queryKeys.overview });
+    },
+  });
+}
+
+export function useBulkDecide() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (body: BulkDecideRequest) =>
+      apiFetch<BulkDecideResponse>("/api/decisions/bulk", {
+        method: "POST",
+        body: JSON.stringify(body),
+      }),
+    onSuccess: () => {
+      void qc.invalidateQueries({ queryKey: queryKeys.queue });
+      void qc.invalidateQueries({ queryKey: ["decisions"] });
+      void qc.invalidateQueries({ queryKey: queryKeys.overview });
+    },
+  });
+}
+
+export function useUndoDecision() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: ({ auditId, reason }: { auditId: number; reason: string }) =>
+      apiFetch<UndoResponse>(`/api/decisions/${auditId}/undo`, {
+        method: "POST",
+        body: JSON.stringify({ reason }),
+      }),
+    onSuccess: (_, vars) => {
+      void qc.invalidateQueries({ queryKey: queryKeys.decisionDetail(vars.auditId) });
+      void qc.invalidateQueries({ queryKey: ["decisions"] });
+      void qc.invalidateQueries({ queryKey: queryKeys.overview });
+    },
+  });
+}
+
+export function useChallengeDecision() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (auditId: number) =>
+      apiFetch<Record<string, unknown>>(`/api/decisions/${auditId}/challenge`, {
+        method: "POST",
+      }),
+    onSuccess: (_, auditId) => {
+      void qc.invalidateQueries({ queryKey: queryKeys.decisionDetail(auditId) });
+    },
+  });
+}
+
+export function useExplainDecision() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (auditId: number) =>
+      apiFetch<Record<string, unknown>>(`/api/decisions/${auditId}/explain`, {
+        method: "POST",
+      }),
+    onSuccess: (_, auditId) => {
+      void qc.invalidateQueries({ queryKey: queryKeys.decisionDetail(auditId) });
+    },
+  });
+}
+
+export function useIncidents(status?: string) {
+  const qs = buildQs({ status });
+  return useQuery({
+    queryKey: queryKeys.incidents(status),
+    queryFn: () => apiFetch<IncidentsListResponse>(`/api/incidents${qs}`),
+  });
+}
+
+export function useIncidentDetail(id: number) {
+  return useQuery({
+    queryKey: queryKeys.incidentDetail(id),
+    queryFn: () => apiFetch<IncidentDetailResponse>(`/api/incidents/${id}`),
+    enabled: id > 0,
+  });
+}
+
+export function useDecideIncident() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: ({
+      incidentId,
+      decision,
+      note,
+    }: {
+      incidentId: number;
+      decision: "APPROVED" | "REJECTED";
+      note: string;
+    }) =>
+      apiFetch<IncidentDecideResponse>(`/api/incidents/${incidentId}/decide`, {
+        method: "POST",
+        body: JSON.stringify({ decision, note }),
+      }),
+    onSuccess: (_, vars) => {
+      void qc.invalidateQueries({ queryKey: queryKeys.incidentDetail(vars.incidentId) });
+      void qc.invalidateQueries({ queryKey: ["incidents"] });
+      void qc.invalidateQueries({ queryKey: queryKeys.queue });
+    },
   });
 }
 
@@ -173,6 +450,118 @@ export function useUsers(enabled = true) {
     queryKey: queryKeys.users,
     queryFn: () => apiFetch<UserOut[]>("/api/users"),
     enabled,
+  });
+}
+
+export function useCreateUser() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (body: UserCreateRequest) =>
+      apiFetch<UserOut>("/api/users", { method: "POST", body: JSON.stringify(body) }),
+    onSuccess: () => void qc.invalidateQueries({ queryKey: queryKeys.users }),
+  });
+}
+
+export function usePatchUser() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: ({ userId, body }: { userId: number; body: UserPatchRequest }) =>
+      apiFetch<UserOut>(`/api/users/${userId}`, { method: "PATCH", body: JSON.stringify(body) }),
+    onSuccess: () => void qc.invalidateQueries({ queryKey: queryKeys.users }),
+  });
+}
+
+export function usePolicyVersions() {
+  return useQuery({
+    queryKey: queryKeys.policyVersions,
+    queryFn: () => apiFetch<PolicyVersionsResponse>("/api/policy/versions"),
+  });
+}
+
+export function useUpdatePolicy() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (body: { changes: Record<string, unknown>; reason: string }) =>
+      apiFetch<PolicyStateResponse>("/api/policy", { method: "PUT", body: JSON.stringify(body) }),
+    onSuccess: () => {
+      void qc.invalidateQueries({ queryKey: queryKeys.policy });
+      void qc.invalidateQueries({ queryKey: queryKeys.policyVersions });
+      void qc.invalidateQueries({ queryKey: queryKeys.autonomy });
+    },
+  });
+}
+
+export function useRollbackPolicy() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (body: { version: number; reason: string }) =>
+      apiFetch<PolicyStateResponse>("/api/policy/rollback", { method: "POST", body: JSON.stringify(body) }),
+    onSuccess: () => {
+      void qc.invalidateQueries({ queryKey: queryKeys.policy });
+      void qc.invalidateQueries({ queryKey: queryKeys.policyVersions });
+      void qc.invalidateQueries({ queryKey: queryKeys.autonomy });
+    },
+  });
+}
+
+export function useResetBreaker() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (reason: string) =>
+      apiFetch<AutonomyStatusResponse>("/api/autonomy/reset-breaker", {
+        method: "POST",
+        body: JSON.stringify({ reason }),
+      }),
+    onSuccess: () => {
+      void qc.invalidateQueries({ queryKey: queryKeys.autonomy });
+      void qc.invalidateQueries({ queryKey: queryKeys.overview });
+    },
+  });
+}
+
+export function useNotificationsLog() {
+  return useQuery({
+    queryKey: queryKeys.notificationsLog,
+    queryFn: () => apiFetch<NotificationsLogResponse>("/api/notifications/log"),
+  });
+}
+
+export function useInfiniteAuditChain(limit = 50) {
+  return useInfiniteQuery({
+    queryKey: queryKeys.auditChain(),
+    initialPageParam: undefined as number | undefined,
+    queryFn: ({ pageParam }) => {
+      const qs = buildQs({ cursor: pageParam, limit });
+      return apiFetch<AuditChainResponse>(`/api/audit/chain${qs}`);
+    },
+    getNextPageParam: (lastPage) => lastPage.next_cursor ?? undefined,
+  });
+}
+
+export function useEvaluationStatus() {
+  return useQuery({
+    queryKey: queryKeys.evaluationStatus,
+    queryFn: () => apiFetch<Record<string, unknown>>("/api/evaluation/status"),
+    refetchInterval: (q) => (q.state.data?.status === "RUNNING" ? 1500 : false),
+  });
+}
+
+export function useEvaluationLatest() {
+  return useQuery({
+    queryKey: queryKeys.evaluationLatest,
+    queryFn: () => apiFetch<Record<string, unknown>>("/api/evaluation"),
+    retry: false,
+  });
+}
+
+export function useRunEvaluation() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: () => apiFetch<Record<string, unknown>>("/api/evaluation/run", { method: "POST" }),
+    onSuccess: () => {
+      void qc.invalidateQueries({ queryKey: queryKeys.evaluationStatus });
+      void qc.invalidateQueries({ queryKey: queryKeys.evaluationLatest });
+    },
   });
 }
 

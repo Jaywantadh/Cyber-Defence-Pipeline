@@ -17,6 +17,8 @@ data/raw/*.pcap
 # Local Logs and SQLite Databases
 logs/*.db
 logs/*.sqlite3
+logs/*.log
+logs/.iris_pids.json
 !logs/.gitkeep
 data/demo/*.db
 data/demo/*.db-*

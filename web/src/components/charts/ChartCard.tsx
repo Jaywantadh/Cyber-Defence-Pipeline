@@ -1,5 +1,6 @@
 "use client";
 
+import { type ServiceGuide } from "@/components/ui/InfoPopover";
 import { EmptyState, ErrorState, Panel, Skeleton } from "@/components/ui/LayoutPrimitives";
 import { Download, Table2 } from "lucide-react";
 import { useState, type ReactNode } from "react";
@@ -13,6 +14,7 @@ export function ChartCard({
   title,
   subtitle,
   badge,
+  guide,
   isLoading,
   isError,
   errorMessage,
@@ -29,6 +31,7 @@ export function ChartCard({
   title: string;
   subtitle: string;
   badge?: string;
+  guide?: ServiceGuide;
   isLoading: boolean;
   isError?: boolean;
   errorMessage?: string;
@@ -66,17 +69,18 @@ export function ChartCard({
     <Panel
       title={title}
       subtitle={subtitle}
+      guide={guide}
       actions={
         <div style={{ display: "flex", alignItems: "center", gap: "0.4rem", flexWrap: "wrap" }}>
           {badge && (
             <span
               className="t-12 mono"
               style={{
-                padding: "0.12rem 0.45rem",
+                padding: "0.14rem 0.55rem",
                 borderRadius: "9999px",
                 backgroundColor: "var(--bg-raised)",
                 border: "1px solid var(--border-subtle)",
-                color: "#94a3b8",
+                color: "var(--text-secondary)",
               }}
             >
               {badge}
@@ -86,17 +90,12 @@ export function ChartCard({
             type="button"
             onClick={() => setTableMode((v) => !v)}
             aria-pressed={tableMode}
-            className="t-12"
+            className="iris-pill"
             style={{
-              display: "inline-flex",
-              alignItems: "center",
-              gap: "0.3rem",
-              padding: "0.24rem 0.5rem",
-              borderRadius: "0.375rem",
-              border: "1px solid var(--border-subtle)",
+              padding: "0.26rem 0.65rem",
+              fontSize: "12px",
               backgroundColor: tableMode ? "var(--bg-raised)" : "transparent",
               color: "var(--text-secondary)",
-              cursor: "pointer",
             }}
           >
             <Table2 size={12} />
@@ -106,18 +105,12 @@ export function ChartCard({
             type="button"
             onClick={downloadCsv}
             disabled={rows.length === 0}
-            className="t-12"
+            className="iris-pill"
             style={{
-              display: "inline-flex",
-              alignItems: "center",
-              gap: "0.3rem",
-              padding: "0.24rem 0.5rem",
-              borderRadius: "0.375rem",
-              border: "1px solid var(--border-subtle)",
+              padding: "0.26rem 0.65rem",
+              fontSize: "12px",
               backgroundColor: "transparent",
               color: "var(--text-secondary)",
-              cursor: rows.length === 0 ? "not-allowed" : "pointer",
-              opacity: rows.length === 0 ? 0.5 : 1,
             }}
           >
             <Download size={12} />
@@ -127,7 +120,7 @@ export function ChartCard({
       }
     >
       {isLoading ? (
-        <Skeleton height="240px" />
+        <Skeleton height="240px" withLogo label="Loading chart…" />
       ) : isError ? (
         <ErrorState
           message={errorMessage || "Failed to load chart data."}

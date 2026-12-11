@@ -81,6 +81,22 @@ def write_route_coverage_report() -> Dict[Tuple[str, str], int]:
 
     out_path = PROJECT_ROOT / "docs" / "ROUTE_COVERAGE.md"
     out_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+    uncovered = [f"{m} {p}" for (m, p), cnt in sorted(all_routes.items()) if cnt == 0]
+    json_path = PROJECT_ROOT / "docs" / "ROUTE_COVERAGE.json"
+    json_path.write_text(
+        json.dumps(
+            {
+                "total": len(all_routes),
+                "covered": len(all_routes) - len(uncovered),
+                "uncovered": uncovered,
+                "routes": {f"{m} {p}": cnt for (m, p), cnt in sorted(all_routes.items())},
+            },
+            indent=2,
+        )
+        + "\n",
+        encoding="utf-8",
+    )
     return all_routes
 
 

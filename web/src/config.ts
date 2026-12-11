@@ -1,0 +1,18 @@
+export const SLA_AMBER_MINUTES = 15;
+export const SLA_RED_MINUTES = 60;
+export const DECISIONS_CSV_CAP = 5000;
+
+export const DESTRUCTIVE_ACTIONS = new Set<string>([
+  "ISOLATE_FLOW",
+  "TERMINATE_PROCESS",
+  "RESET_CREDENTIALS",
+]);
+
+export const DOMAIN_OVERRIDE_ACTIONS: Record<string, string[]> = {
+  NETWORK: ["ISOLATE_FLOW", "FLAG_FOR_REVIEW"],
+  HOST: ["TERMINATE_PROCESS", "FLAG_FOR_REVIEW"],
+  IAM: ["RESET_CREDENTIALS", "FLAG_FOR_REVIEW"],
+};
+
+export const OBSERVE_THRESHOLD = 0.35;
+export const HIGH_RISK_BAND = 0.7;

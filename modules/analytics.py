@@ -18,6 +18,17 @@ from modules.correlator import ensure_incidents_table
 from modules.explainability import MITRE_ATTCK_MAPPING
 from modules.sim_environment import ensure_sim_tables
 
+
+def _open_analytics_conn(db_path: Union[str, Path]) -> sqlite3.Connection:
+    resolved = Path(db_path)
+    if resolved.exists():
+        conn = sqlite3.connect(str(resolved), timeout=5.0)
+    else:
+        conn = get_connection(db_path)
+    conn.execute("PRAGMA temp_store = MEMORY")
+    conn.execute("PRAGMA mmap_size = 67108864")
+    return conn
+
 WINDOW_SECONDS: Dict[str, int] = {
     "1h": 3600,
     "24h": 86400,
@@ -35,6 +46,17 @@ WINDOW_BUCKET_SECONDS: Dict[str, int] = {
 
 def ensure_analytics_tables_and_indexes(conn: sqlite3.Connection) -> None:
     """Ensures `simulator_annotations` table and `audit_log` indexes exist."""
+    if (
+        conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='index' AND name='idx_audit_log_analytics_cover'"
+        ).fetchone()
+        is not None
+        and conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='simulator_annotations'"
+        ).fetchone()
+        is not None
+    ):
+        return
     conn.execute(
         """
         CREATE TABLE IF NOT EXISTS simulator_annotations (
@@ -68,7 +90,7 @@ def record_simulator_annotation(
     from modules.clock import utc_now_iso
 
     now_ts = ts or utc_now_iso()
-    with get_connection(db_path) as conn:
+    with _open_analytics_conn(db_path) as conn:
         ensure_analytics_tables_and_indexes(conn)
         conn.execute(
             "INSERT INTO simulator_annotations (ts, event_type, detail) VALUES (?, ?, ?)",
@@ -179,7 +201,7 @@ def get_analytics_summary(
     cur_iso = cur_start.isoformat()
     end_iso = ref.isoformat()
 
-    with get_connection(db_path) as conn:
+    with _open_analytics_conn(db_path) as conn:
         ensure_analytics_tables_and_indexes(conn)
         if not _table_exists(conn, "audit_log"):
             empty_kpi = {"value": 0.0, "previous_period": 0.0, "delta": 0.0, "sparkline": []}
@@ -310,7 +332,7 @@ def get_analytics_timeseries(
     points: List[Dict[str, Any]] = []
     annotations: List[Dict[str, Any]] = []
 
-    with get_connection(db_path) as conn:
+    with _open_analytics_conn(db_path) as conn:
         ensure_analytics_tables_and_indexes(conn)
         if _table_exists(conn, "audit_log"):
             rows = conn.execute(
@@ -385,29 +407,38 @@ def get_analytics_funnel(
     nodes: Dict[str, int] = {"events": 0}
     links_map: Dict[Tuple[str, str], int] = {}
 
-    with get_connection(db_path) as conn:
+    with _open_analytics_conn(db_path) as conn:
         ensure_analytics_tables_and_indexes(conn)
         if _table_exists(conn, "audit_log"):
             rows = conn.execute(
                 """
                 SELECT
-                    CASE WHEN UPPER(COALESCE(detection_prediction, 'BENIGN')) = 'THREAT' THEN 'THREAT' ELSE 'BENIGN' END AS verdict,
-                    COALESCE(autonomy_tier, 'OBSERVE') AS tier,
-                    CASE
-                        WHEN human_decision IN ('APPROVED', 'REJECTED', 'OVERRIDDEN', 'PENDING') THEN human_decision
-                        WHEN autonomy_tier = 'ACT' AND gate_decision = 'AUTO_EXECUTE' THEN 'AUTONOMOUS'
-                        ELSE 'NONE'
-                    END AS outcome,
+                    (CASE WHEN UPPER(COALESCE(detection_prediction, 'BENIGN')) = 'THREAT' THEN 1 ELSE 0 END) * 100
+                    + (CASE autonomy_tier WHEN 'OBSERVE' THEN 0 WHEN 'ASSIST' THEN 1 WHEN 'ACT' THEN 2 ELSE 3 END) * 10
+                    + (CASE
+                        WHEN human_decision = 'APPROVED' THEN 0
+                        WHEN human_decision = 'REJECTED' THEN 1
+                        WHEN human_decision = 'OVERRIDDEN' THEN 2
+                        WHEN human_decision = 'PENDING' THEN 3
+                        WHEN autonomy_tier = 'ACT' AND gate_decision = 'AUTO_EXECUTE' THEN 4
+                        ELSE 5
+                      END) AS code,
                     COUNT(*) AS cnt
                 FROM audit_log
                 WHERE timestamp >= ? AND timestamp <= ?
-                GROUP BY verdict, tier, outcome
+                GROUP BY code
                 """,
                 (cur_iso, end_iso),
             ).fetchall()
 
-            for verdict, tier, outcome, cnt in rows:
+            tiers_dec = ("OBSERVE", "ASSIST", "ACT", "OBSERVE")
+            outs_dec = ("APPROVED", "REJECTED", "OVERRIDDEN", "PENDING", "AUTONOMOUS", "NONE")
+            for code, cnt in rows:
                 c = int(cnt)
+                code_i = int(code)
+                verdict = "THREAT" if code_i >= 100 else "BENIGN"
+                tier = tiers_dec[(code_i % 100) // 10]
+                outcome = outs_dec[code_i % 10]
                 v_node = f"verdict:{verdict}"
                 t_node = f"tier:{tier}"
                 o_node = f"outcome:{outcome}"
@@ -439,16 +470,16 @@ def get_analytics_heatmap(
     if x not in ("hour", "day"):
         raise ValueError(f"Invalid x {x!r}; expected 'hour' or 'day'")
     _, cur_start, ref, _ = _window_bounds(window, now=now)
-    fmt = "%Y-%m-%d %H:00" if x == "hour" else "%Y-%m-%d"
+    sub_len = 13 if x == "hour" else 10
 
     cells: List[Dict[str, Any]] = []
-    with get_connection(db_path) as conn:
+    with _open_analytics_conn(db_path) as conn:
         ensure_analytics_tables_and_indexes(conn)
         if _table_exists(conn, "audit_log"):
             rows = conn.execute(
-                """
+                f"""
                 SELECT
-                    strftime(?, timestamp) AS x_bucket,
+                    substr(timestamp, 1, {sub_len}) AS x_bucket,
                     COALESCE(source_agent, 'UNKNOWN') AS src,
                     COUNT(*) AS cnt
                 FROM audit_log
@@ -456,11 +487,13 @@ def get_analytics_heatmap(
                 GROUP BY x_bucket, src
                 ORDER BY x_bucket ASC, src ASC
                 """,
-                (fmt, cur_start.isoformat(), ref.isoformat()),
+                (cur_start.isoformat(), ref.isoformat()),
             ).fetchall()
             for xb, src, cnt in rows:
                 if xb is not None:
-                    cells.append({"x": xb, "source": src, "count": int(cnt)})
+                    xb_str = str(xb)
+                    x_fmt = f"{xb_str[:10]} {xb_str[11:13]}:00" if x == "hour" and len(xb_str) >= 13 else xb_str
+                    cells.append({"x": x_fmt, "source": src, "count": int(cnt)})
 
     return {"window": window, "x_axis": x, "cells": cells}
 
@@ -476,25 +509,29 @@ def get_analytics_risk_distribution(
     _, cur_start, ref, _ = _window_bounds(window, now=now)
 
     series: Dict[str, List[int]] = {}
-    with get_connection(db_path) as conn:
+    with _open_analytics_conn(db_path) as conn:
         ensure_analytics_tables_and_indexes(conn)
         if _table_exists(conn, "audit_log"):
             rows = conn.execute(
                 """
                 SELECT
-                    COALESCE(source_agent, 'UNKNOWN') AS src,
-                    MIN(? - 1, MAX(0, CAST(COALESCE(risk_score, 0.0) * ? AS INTEGER))) AS bin_idx,
+                    (CASE source_agent WHEN 'NETWORK' THEN 0 WHEN 'HOST' THEN 1 WHEN 'IAM' THEN 2 ELSE 3 END) * 1000
+                    + MIN(? - 1, MAX(0, CAST(COALESCE(risk_score, 0.0) * ? AS INTEGER))) AS code,
                     COUNT(*) AS cnt
                 FROM audit_log
                 WHERE timestamp >= ? AND timestamp <= ?
-                GROUP BY src, bin_idx
+                GROUP BY code
                 """,
                 (bins, bins, cur_start.isoformat(), ref.isoformat()),
             ).fetchall()
-            for src, b_idx, cnt in rows:
-                arr = series.setdefault(str(src), [0] * bins)
-                if b_idx is not None and 0 <= int(b_idx) < bins:
-                    arr[int(b_idx)] = int(cnt)
+            src_names = ("NETWORK", "HOST", "IAM", "UNKNOWN")
+            for code, cnt in rows:
+                c_i = int(code)
+                src = src_names[min(3, c_i // 1000)]
+                b_idx = c_i % 1000
+                arr = series.setdefault(src, [0] * bins)
+                if 0 <= b_idx < bins:
+                    arr[b_idx] = int(cnt)
 
     edges = [round(i / bins, 4) for i in range(bins + 1)]
     return {"window": window, "bins": bins, "edges": edges, "by_source": series}
@@ -513,7 +550,7 @@ def get_analytics_attack_matrix(
             tech_meta[entry["technique_id"]] = (entry["tactic"], entry["technique_name"])
 
     items: List[Dict[str, Any]] = []
-    with get_connection(db_path) as conn:
+    with _open_analytics_conn(db_path) as conn:
         ensure_analytics_tables_and_indexes(conn)
         if _table_exists(conn, "audit_log"):
             rows = conn.execute(
@@ -557,7 +594,7 @@ def get_analytics_response_times(
     dec_secs: List[float] = []
     exec_secs: List[float] = []
 
-    with get_connection(db_path) as conn:
+    with _open_analytics_conn(db_path) as conn:
         ensure_analytics_tables_and_indexes(conn)
         if _table_exists(conn, "audit_log"):
             for (delta,) in conn.execute(
@@ -639,7 +676,7 @@ def get_analytics_outcomes(
     }
     series: List[Dict[str, Any]] = []
 
-    with get_connection(db_path) as conn:
+    with _open_analytics_conn(db_path) as conn:
         ensure_analytics_tables_and_indexes(conn)
         if _table_exists(conn, "sim_outcomes") and _table_exists(conn, "audit_log"):
             rows = conn.execute(
@@ -696,7 +733,7 @@ def get_analytics_assets_risk(
     end_iso = ref.isoformat()
 
     by_asset: Dict[str, Dict[str, Any]] = {}
-    with get_connection(db_path) as conn:
+    with _open_analytics_conn(db_path) as conn:
         ensure_analytics_tables_and_indexes(conn)
         if _table_exists(conn, "audit_log"):
             for asset_id, cnt, max_risk in conn.execute(

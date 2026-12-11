@@ -187,10 +187,20 @@ class SimulatorService:
 
     def status(self) -> Dict[str, Any]:
         with self._lock:
+            uptime_sec = 0.0
+            if self._started_at and self._state in ("RUNNING", "PAUSED"):
+                try:
+                    dt = datetime.fromisoformat(self._started_at)
+                    uptime_sec = max(0.0, round((datetime.now(timezone.utc) - dt).total_seconds(), 1))
+                except Exception:
+                    uptime_sec = 0.0
             return {
                 "state": self._state,
                 "config": dict(self._config),
+                "max_rate": SIMULATOR_MAX_RATE,
                 "events_emitted": self._events_emitted,
+                "uptime_seconds": uptime_sec,
+                "queue_depth": 0,
                 "errors": self._errors,
                 "last_error": self._last_error,
                 "started_at": self._started_at,

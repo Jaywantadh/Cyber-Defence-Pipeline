@@ -1471,6 +1471,12 @@ export interface components {
         QueueItem: {
             /** Asset Id */
             asset_id?: string | null;
+            /** Asset Role */
+            asset_role?: string | null;
+            /** Asset Tier */
+            asset_tier?: number | null;
+            /** Autonomy Blocked By */
+            autonomy_blocked_by?: string[] | null;
             /** Autonomy Tier */
             autonomy_tier?: string | null;
             /** Campaign Id */
@@ -1491,6 +1497,8 @@ export interface components {
             priority: number;
             /** Proposed Action */
             proposed_action?: string | null;
+            /** Red Team Verdict */
+            red_team_verdict?: string | null;
             /** Risk Level */
             risk_level?: string | null;
             /** Risk Score */
@@ -2187,6 +2195,11 @@ export interface operations {
                 autonomy_tier?: string | null;
                 gate_decision?: string | null;
                 human_decision?: string | null;
+                asset?: string | null;
+                campaign?: string | null;
+                incident?: number | null;
+                date_from?: string | null;
+                date_to?: string | null;
                 search?: string | null;
                 cursor?: number | null;
                 limit?: number;
@@ -2817,6 +2830,7 @@ export interface operations {
                 asset?: string | null;
                 campaign?: string | null;
                 incident?: number | null;
+                tier?: string | null;
             };
             header?: never;
             path?: never;

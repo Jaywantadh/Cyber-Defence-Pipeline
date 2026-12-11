@@ -93,6 +93,15 @@ export function ActivityChartCard({ query }: { query: QueryCardState<AnalyticsTi
     <ChartCard
       title="Decision Activity by Autonomy Tier"
       subtitle="Stacked event volume over time with brush zoom and governance markers"
+      guide={{
+        title: "Decision Activity",
+        whatItIs: "Shows how many security events arrived over time, grouped by how much control the AI had: OBSERVE (watch only), ASSIST (human approval needed), or ACT (auto-contained).",
+        howItWorks: "Drag the bottom slider to zoom into a time range, or click legend labels to hide/show a tier. Dashed vertical lines show policy or safety-breaker events.",
+        buttons: [
+          { label: "View as table", effect: "Switches the chart into an accessible spreadsheet table." },
+          { label: "CSV", effect: "Downloads the chart's numbers as a CSV file." },
+        ],
+      }}
       isLoading={query.isLoading}
       isError={query.isError}
       errorMessage={query.errorMsg}
@@ -161,6 +170,11 @@ export function FunnelChartCard({ query }: { query: QueryCardState<AnalyticsFunn
     <ChartCard
       title="Pipeline Decision Funnel"
       subtitle="Flow from telemetry events through verdict, tier, and analyst outcome (click node to filter)"
+      guide={{
+        title: "Decision Funnel",
+        whatItIs: "Traces every event from raw alert -> Threat vs Safe verdict -> Autonomy tier -> Final human or automatic outcome.",
+        howItWorks: "Click any colored block (such as ASSIST or APPROVED) to open the Decisions list filtered to those exact records.",
+      }}
       isLoading={query.isLoading}
       isError={query.isError}
       errorMessage={query.errorMsg}
@@ -257,6 +271,11 @@ export function RiskDistributionCard({
     <ChartCard
       title="Risk Score Distribution"
       subtitle="Binned risk scores segmented by telemetry domain"
+      guide={{
+        title: "Risk Score Distribution",
+        whatItIs: "Groups alerts by how risky they scored (0.00 = safe, 1.00 = critical) across Network, Host (computer), and IAM (identity/logins).",
+        howItWorks: "Events below 0.30 stay in OBSERVE; higher scores escalate to ASSIST for human review.",
+      }}
       isLoading={query.isLoading}
       isError={query.isError}
       errorMessage={query.errorMsg}
@@ -328,6 +347,11 @@ export function HeatmapCard({ query }: { query: QueryCardState<AnalyticsHeatmapR
   return (
     <ChartCard
       title="Temporal Domain Heatmap"
+      guide={{
+        title: "Activity Heatmap",
+        whatItIs: "Shows which hours or days had the heaviest alert traffic for Network, Host, and IAM.",
+        howItWorks: "Brighter cells mean more alerts during that time slot. Hover any cell to see exact counts.",
+      }}
       subtitle={`Event density across domains by ${query.data?.x_axis || "hour"}`}
       isLoading={query.isLoading}
       isError={query.isError}
@@ -397,6 +421,11 @@ export function AttackMatrixCard({
     <ChartCard
       title="ATT&CK Technique Distribution"
       subtitle="Top inferred techniques sorted by detection frequency"
+      guide={{
+        title: "ATT&CK Techniques",
+        whatItIs: "Lists the most common attack patterns (like Brute Force or Pass-the-Hash) inferred from agent rules.",
+        howItWorks: "These labels come from detection rules (not ground-truth labels) so analysts can spot patterns faster.",
+      }}
       badge="inferred, not ground truth"
       isLoading={query.isLoading}
       isError={query.isError}
@@ -497,6 +526,11 @@ export function OutcomesTrendCard({
     <ChartCard
       title="Containment Outcomes Trend"
       subtitle="Outcome breakdown and false-action rate over time"
+      guide={{
+        title: "Containment Outcomes",
+        whatItIs: "Tracks whether actions stopped real threats (Contained), disrupted safe activity (False-Positive), or missed a threat.",
+        howItWorks: "Only available in research/simulation mode because it compares decisions against the dataset's known labels.",
+      }}
       badge="research mode: uses dataset labels"
       isLoading={query.isLoading}
       isError={query.isError}
@@ -561,6 +595,11 @@ export function ResponseTimesCard({
     <ChartCard
       title="Analyst Response Times"
       subtitle="Time-to-decision distribution with percentile markers"
+      guide={{
+        title: "Response Times",
+        whatItIs: "Measures how quickly operators review and execute alerts (p50 = median, p90/p95 = slowest 10%/5%).",
+        howItWorks: "Lower times mean alerts spend less time waiting in the queue.",
+      }}
       badge={markerSummary}
       isLoading={query.isLoading}
       isError={query.isError}
@@ -619,6 +658,11 @@ export function AutonomyGaugeCard({ query }: { query: QueryCardState<AutonomySta
     <ChartCard
       title="Autonomy Hourly Cap & Breaker"
       subtitle="Autonomous ACT executions in the last 60 minutes vs configured cap"
+      guide={{
+        title: "Autonomy Gauge",
+        whatItIs: "Shows how many automatic actions ran in the last hour compared to the safety limit, and whether the circuit breaker is open.",
+        howItWorks: "If too many false-positive auto-actions happen, the breaker trips and stops all automation until an admin resets it.",
+      }}
       isLoading={query.isLoading}
       isError={query.isError}
       errorMessage={query.errorMsg}

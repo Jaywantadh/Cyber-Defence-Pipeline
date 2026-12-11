@@ -1,8 +1,10 @@
 import {
   BarChart,
   GaugeChart,
+  GraphChart,
   HeatmapChart,
   LineChart,
+  PieChart,
   SankeyChart,
 } from "echarts/charts";
 import {
@@ -29,6 +31,8 @@ export function ensureECharts() {
     SankeyChart,
     HeatmapChart,
     GaugeChart,
+    GraphChart,
+    PieChart,
     TooltipComponent,
     LegendComponent,
     GridComponent,
@@ -41,7 +45,41 @@ export function ensureECharts() {
     CanvasRenderer,
   ]);
 
-  echarts.registerTheme("iris", {
+  echarts.registerTheme("iris-light", {
+    backgroundColor: "transparent",
+    textStyle: {
+      color: "#475569",
+      fontFamily: "var(--font-geist-sans), system-ui, sans-serif",
+      fontSize: 12,
+    },
+    title: {
+      textStyle: { color: "#0f172a", fontSize: 14, fontWeight: 600 },
+      subtextStyle: { color: "#475569", fontSize: 12 },
+    },
+    legend: {
+      textStyle: { color: "#334155", fontSize: 12 },
+    },
+    tooltip: {
+      backgroundColor: "rgba(255, 255, 255, 0.96)",
+      borderColor: "rgba(15, 23, 42, 0.14)",
+      borderWidth: 1,
+      textStyle: { color: "#0f172a", fontSize: 12 },
+    },
+    categoryAxis: {
+      axisLine: { lineStyle: { color: "rgba(15, 23, 42, 0.16)" } },
+      axisTick: { show: false },
+      axisLabel: { color: "#475569", fontSize: 11 },
+      splitLine: { show: false },
+    },
+    valueAxis: {
+      axisLine: { show: false },
+      axisTick: { show: false },
+      axisLabel: { color: "#475569", fontSize: 11 },
+      splitLine: { lineStyle: { color: "rgba(15, 23, 42, 0.08)", type: "dashed" } },
+    },
+  });
+
+  echarts.registerTheme("iris-dark", {
     backgroundColor: "transparent",
     textStyle: {
       color: "#94a3b8",

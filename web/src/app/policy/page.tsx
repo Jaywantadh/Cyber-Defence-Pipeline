@@ -1,10 +1,5 @@
-import { PlaceholderPage } from "@/components/PlaceholderPage";
+import { redirect } from "next/navigation";
 
-export default function PolicyPage() {
-  return (
-    <PlaceholderPage
-      title="Autonomy & Policy"
-      description="Versioned policy editor, protected invariants, and circuit breaker controls."
-    />
-  );
+export default function PolicyRedirectPage() {
+  redirect("/autonomy");
 }

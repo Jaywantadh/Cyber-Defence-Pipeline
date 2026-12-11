@@ -1,5 +1,6 @@
 "use client";
 
+import { usePreferences } from "@/lib/preferences";
 import { tokens } from "@/styles/tokens";
 import {
   AlertTriangle,
@@ -18,6 +19,27 @@ import {
   Zap,
 } from "lucide-react";
 import type { ReactNode } from "react";
+
+const LIGHT_TEXT: Record<string, string> = {
+  HIGH: "#991b1b",
+  MEDIUM: "#92400e",
+  LOW: "#075985",
+  NONE: "#166534",
+  OBSERVE: "#334155",
+  ASSIST: "#075985",
+  ACT: "#365314",
+  NETWORK: "#3730a3",
+  HOST: "#6b21a8",
+  IAM: "#115e59",
+  PENDING: "#92400e",
+  APPROVED: "#166534",
+  REJECTED: "#991b1b",
+  OVERRIDDEN: "#6b21a8",
+  NOT_REQUIRED: "#334155",
+  ADMIN: "#991b1b",
+  ANALYST: "#075985",
+  VIEWER: "#334155",
+};
 
 function BadgeShell({
   bg,
@@ -39,8 +61,8 @@ function BadgeShell({
         display: "inline-flex",
         alignItems: "center",
         gap: "0.3rem",
-        padding: "0.14rem 0.5rem",
-        borderRadius: "9999px",
+        padding: "0.14rem 0.55rem",
+        borderRadius: "0.375rem",
         backgroundColor: bg,
         border: `1px solid ${border}`,
         color,
@@ -55,6 +77,7 @@ function BadgeShell({
 }
 
 export function RiskBadge({ level }: { level: string | null | undefined }) {
+  const { theme } = usePreferences();
   const norm = (level || "NONE").toUpperCase() as keyof typeof tokens.colors.risk;
   const cfg = tokens.colors.risk[norm] ?? tokens.colors.risk.NONE;
   const icon =
@@ -67,10 +90,12 @@ export function RiskBadge({ level }: { level: string | null | undefined }) {
     ) : (
       <ShieldCheck size={12} aria-hidden="true" />
     );
-  return <BadgeShell bg={cfg.bg} border={cfg.border} color={cfg.text} icon={icon} label={norm} />;
+  const text = theme === "light" ? (LIGHT_TEXT[norm] ?? cfg.text) : cfg.text;
+  return <BadgeShell bg={cfg.bg} border={cfg.border} color={text} icon={icon} label={norm} />;
 }
 
 export function TierBadge({ tier }: { tier: string | null | undefined }) {
+  const { theme } = usePreferences();
   const norm = (tier || "OBSERVE").toUpperCase() as keyof typeof tokens.colors.tier;
   const cfg = tokens.colors.tier[norm] ?? tokens.colors.tier.OBSERVE;
   const icon =
@@ -81,10 +106,14 @@ export function TierBadge({ tier }: { tier: string | null | undefined }) {
     ) : (
       <Eye size={12} aria-hidden="true" />
     );
-  return <BadgeShell bg={cfg.bg} border={cfg.border} color={cfg.text} icon={icon} label={norm} />;
+  const text = theme === "light" ? (LIGHT_TEXT[norm] ?? cfg.text) : cfg.text;
+  const bg = theme === "light" && norm === "ASSIST" ? "rgba(2, 132, 199, 0.08)" : cfg.bg;
+  const border = theme === "light" && norm === "ASSIST" ? "rgba(2, 132, 199, 0.35)" : cfg.border;
+  return <BadgeShell bg={bg} border={border} color={text} icon={icon} label={norm} />;
 }
 
 export function SourceBadge({ source }: { source: string | null | undefined }) {
+  const { theme } = usePreferences();
   const norm = (source || "NETWORK").toUpperCase() as keyof typeof tokens.colors.source;
   const cfg = tokens.colors.source[norm] ?? tokens.colors.source.NETWORK;
   const icon =
@@ -95,10 +124,12 @@ export function SourceBadge({ source }: { source: string | null | undefined }) {
     ) : (
       <Network size={12} aria-hidden="true" />
     );
-  return <BadgeShell bg={cfg.bg} border={cfg.border} color={cfg.text} icon={icon} label={norm} />;
+  const text = theme === "light" ? (LIGHT_TEXT[norm] ?? cfg.text) : cfg.text;
+  return <BadgeShell bg={cfg.bg} border={cfg.border} color={text} icon={icon} label={norm} />;
 }
 
 export function DecisionBadge({ decision }: { decision: string | null | undefined }) {
+  const { theme } = usePreferences();
   const norm = (decision || "PENDING").toUpperCase() as keyof typeof tokens.colors.decision;
   const cfg = tokens.colors.decision[norm] ?? tokens.colors.decision.PENDING;
   const icon =
@@ -111,10 +142,12 @@ export function DecisionBadge({ decision }: { decision: string | null | undefine
     ) : (
       <Clock size={12} aria-hidden="true" />
     );
-  return <BadgeShell bg={cfg.bg} border={cfg.border} color={cfg.text} icon={icon} label={norm} />;
+  const text = theme === "light" ? (LIGHT_TEXT[norm] ?? cfg.text) : cfg.text;
+  return <BadgeShell bg={cfg.bg} border={cfg.border} color={text} icon={icon} label={norm} />;
 }
 
 export function RoleBadge({ role }: { role: string | null | undefined }) {
+  const { theme } = usePreferences();
   const norm = (role || "VIEWER").toUpperCase();
   const style =
     norm === "ADMIN"
@@ -122,11 +155,12 @@ export function RoleBadge({ role }: { role: string | null | undefined }) {
       : norm === "ANALYST"
         ? { bg: "rgba(56, 189, 248, 0.14)", border: "rgba(56, 189, 248, 0.45)", text: "#7dd3fc" }
         : { bg: "rgba(100, 116, 139, 0.16)", border: "rgba(100, 116, 139, 0.4)", text: "#cbd5e1" };
+  const text = theme === "light" ? (LIGHT_TEXT[norm] ?? style.text) : style.text;
   return (
     <BadgeShell
       bg={style.bg}
       border={style.border}
-      color={style.text}
+      color={text}
       icon={<UserCheck size={12} aria-hidden="true" />}
       label={norm}
     />
@@ -149,7 +183,7 @@ export function StatusDot({
         alignItems: "center",
         gap: "0.4rem",
         fontWeight: 600,
-        color: "#e2e8f0",
+        color: "var(--text-primary)",
       }}
     >
       <span

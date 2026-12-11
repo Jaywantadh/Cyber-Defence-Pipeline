@@ -69,6 +69,7 @@ def get_queue(
     asset: Optional[str] = Query(default=None),
     campaign: Optional[str] = Query(default=None),
     incident: Optional[int] = Query(default=None),
+    tier: Optional[str] = Query(default=None),
     _: dict = Depends(require_viewer),
 ) -> QueueResponse:
     db_path = request.app.state.settings.db_path
@@ -107,35 +108,64 @@ def get_queue(
         if campaign:
             where.append("campaign_id = ?")
             params.append(campaign)
+        if tier:
+            where.append("UPPER(autonomy_tier) = ?")
+            params.append(tier.upper())
 
         sql = f"SELECT * FROM audit_log WHERE {' AND '.join(where)}"
         rows = [dict(r) for r in cur.execute(sql, params).fetchall()]
 
+        rt_by_id: Dict[int, str] = {}
+        if rows:
+            cur.execute("SELECT name FROM sqlite_master WHERE type='table' AND name='incident_analysis'")
+            if cur.fetchone() is not None:
+                id_list = [int(r["id"]) for r in rows]
+                placeholders = ",".join("?" for _ in id_list)
+                for aid, pjson in cur.execute(
+                    f"SELECT audit_id, payload_json FROM incident_analysis WHERE kind = 'RED_TEAM' AND audit_id IN ({placeholders})",
+                    id_list,
+                ).fetchall():
+                    try:
+                        v = json.loads(pjson).get("verdict")
+                        if v:
+                            rt_by_id[int(aid)] = str(v)
+                    except Exception:
+                        pass
+
     if incident_audit_ids is not None:
         rows = [r for r in rows if int(r["id"]) in incident_audit_ids]
 
+    from modules.asset_inventory import ASSET_INVENTORY
+
     ranked = rank_triage_queue(rows)
-    items = [
-        QueueItem(
-            id=int(r["id"]),
-            event_id=r["event_id"],
-            timestamp=r.get("timestamp"),
-            source_agent=r.get("source_agent"),
-            proposed_action=r.get("proposed_action"),
-            final_action=r.get("final_action"),
-            risk_score=r.get("risk_score"),
-            risk_level=r.get("risk_level"),
-            autonomy_tier=r.get("autonomy_tier"),
-            gate_decision=r.get("gate_decision"),
-            human_decision=r.get("human_decision"),
-            target_entity=r.get("target_entity"),
-            asset_id=r.get("asset_id"),
-            campaign_id=r.get("campaign_id"),
-            priority=float(r["priority"]),
-            group_key=str(r["group_key"]),
+    items = []
+    for r in ranked:
+        aid = int(r["id"])
+        asset_info = ASSET_INVENTORY.get(str(r.get("asset_id") or "")) or {}
+        items.append(
+            QueueItem(
+                id=aid,
+                event_id=r["event_id"],
+                timestamp=r.get("timestamp"),
+                source_agent=r.get("source_agent"),
+                proposed_action=r.get("proposed_action"),
+                final_action=r.get("final_action"),
+                risk_score=r.get("risk_score"),
+                risk_level=r.get("risk_level"),
+                autonomy_tier=r.get("autonomy_tier"),
+                gate_decision=r.get("gate_decision"),
+                human_decision=r.get("human_decision"),
+                target_entity=r.get("target_entity"),
+                asset_id=r.get("asset_id"),
+                campaign_id=r.get("campaign_id"),
+                priority=float(r["priority"]),
+                group_key=str(r["group_key"]),
+                asset_role=asset_info.get("role"),
+                asset_tier=asset_info.get("criticality_tier"),
+                red_team_verdict=rt_by_id.get(aid),
+                autonomy_blocked_by=None,
+            )
         )
-        for r in ranked
-    ]
     return QueueResponse(items=items, total=len(items))
 
 
@@ -151,6 +181,11 @@ def list_decisions(
     autonomy_tier: Optional[str] = Query(default=None),
     gate_decision: Optional[str] = Query(default=None),
     human_decision: Optional[str] = Query(default=None),
+    asset: Optional[str] = Query(default=None),
+    campaign: Optional[str] = Query(default=None),
+    incident: Optional[int] = Query(default=None),
+    date_from: Optional[str] = Query(default=None),
+    date_to: Optional[str] = Query(default=None),
     search: Optional[str] = Query(default=None),
     cursor: Optional[int] = Query(default=None),
     limit: int = Query(default=50, ge=1, le=200),
@@ -184,6 +219,33 @@ def list_decisions(
         if human_decision:
             where.append("UPPER(human_decision) = ?")
             params.append(human_decision.upper())
+        if asset:
+            where.append("(asset_id = ? OR target_entity LIKE ?)")
+            params.extend([asset, f"%{asset}%"])
+        if campaign:
+            where.append("campaign_id = ?")
+            params.append(campaign)
+        if date_from:
+            where.append("timestamp >= ?")
+            params.append(date_from)
+        if date_to:
+            where.append("timestamp <= ?")
+            params.append(date_to)
+        if incident is not None:
+            cur.execute("SELECT name FROM sqlite_master WHERE type='table' AND name='incidents'")
+            if cur.fetchone() is None:
+                return DecisionsListResponse(items=[], next_cursor=None)
+            inc_row = cur.execute(
+                "SELECT audit_ids_json FROM incidents WHERE incident_id = ?", (incident,)
+            ).fetchone()
+            if inc_row is None:
+                return DecisionsListResponse(items=[], next_cursor=None)
+            ids = json.loads(inc_row["audit_ids_json"])
+            if not ids:
+                return DecisionsListResponse(items=[], next_cursor=None)
+            placeholders = ",".join("?" for _ in ids)
+            where.append(f"id IN ({placeholders})")
+            params.extend(int(i) for i in ids)
         if search:
             like = f"%{search}%"
             where.append(

@@ -1,0 +1,186 @@
+{
+  "generated_at": "2026-12-11T11:50:58.409714+00:00",
+  "accuracy": {
+    "network": {
+      "precision": 0.9996376811594203,
+      "recall": 0.997469269703543,
+      "f1_score": 0.9985522982265653,
+      "accuracy": 0.9999102424575615,
+      "support_benign": 86363,
+      "support_threat": 2766,
+      "total_test_samples": 89129,
+      "confusion_matrix": [
+        [
+          86362,
+          1
+        ],
+        [
+          7,
+          2759
+        ]
+      ]
+    },
+    "host": {
+      "precision": 0.16769144773616546,
+      "recall": 1.0,
+      "f1_score": 0.2872187649593107,
+      "accuracy": 0.8511,
+      "support_benign": 9700,
+      "support_threat": 300,
+      "total_test_samples": 10000,
+      "confusion_matrix": [
+        [
+          8211,
+          1489
+        ],
+        [
+          0,
+          300
+        ]
+      ]
+    },
+    "iam": {
+      "precision": 0.1081386586284853,
+      "recall": 0.9566666666666667,
+      "f1_score": 0.1943127962085308,
+      "accuracy": 0.762,
+      "support_benign": 9700,
+      "support_threat": 300,
+      "total_test_samples": 10000,
+      "confusion_matrix": [
+        [
+          7333,
+          2367
+        ],
+        [
+          13,
+          287
+        ]
+      ]
+    }
+  },
+  "latency": {
+    "network": {
+      "n_events": 200,
+      "mean_ms": 19.869574999994484,
+      "median_ms": 18.85614999991958,
+      "p95_ms": 27.27787500012937,
+      "p99_ms": 30.828090999823406,
+      "min_ms": 14.687799999819617,
+      "max_ms": 32.38850000002458
+    },
+    "host": {
+      "n_events": 200,
+      "mean_ms": 26.66687599999591,
+      "median_ms": 20.90439999994942,
+      "p95_ms": 51.107705000072194,
+      "p99_ms": 56.60218700015993,
+      "min_ms": 15.10839999991731,
+      "max_ms": 77.78350000012324
+    },
+    "iam": {
+      "n_events": 200,
+      "mean_ms": 28.98962650000385,
+      "median_ms": 21.93899999997484,
+      "p95_ms": 52.23252999991245,
+      "p99_ms": 61.01648299997786,
+      "min_ms": 15.937699999994948,
+      "max_ms": 182.90440000009767
+    }
+  },
+  "false_action_rates": {
+    "network": {
+      "total_events": 1000,
+      "true_attack_count": 30,
+      "model_miss_count": 0,
+      "model_miss_rate": 0.0,
+      "observe_downgraded_count": 0,
+      "observe_downgraded_rate": 0.0,
+      "dangerous_miss_count": 0,
+      "dangerous_miss_rate": 0.0,
+      "true_benign_count": 970,
+      "over_escalation_assist_count": 0,
+      "over_escalation_assist_rate": 0.0,
+      "over_escalation_act_count": 0,
+      "over_escalation_act_rate": 0.0,
+      "over_escalation_count": 0,
+      "over_escalation_rate": 0.0
+    },
+    "host": {
+      "total_events": 1000,
+      "true_attack_count": 30,
+      "model_miss_count": 0,
+      "model_miss_rate": 0.0,
+      "observe_downgraded_count": 0,
+      "observe_downgraded_rate": 0.0,
+      "dangerous_miss_count": 0,
+      "dangerous_miss_rate": 0.0,
+      "true_benign_count": 970,
+      "over_escalation_assist_count": 146,
+      "over_escalation_assist_rate": 0.15051546391752577,
+      "over_escalation_act_count": 0,
+      "over_escalation_act_rate": 0.0,
+      "over_escalation_count": 146,
+      "over_escalation_rate": 0.15051546391752577
+    },
+    "iam": {
+      "total_events": 1000,
+      "true_attack_count": 30,
+      "model_miss_count": 2,
+      "model_miss_rate": 0.06666666666666667,
+      "observe_downgraded_count": 0,
+      "observe_downgraded_rate": 0.0,
+      "dangerous_miss_count": 2,
+      "dangerous_miss_rate": 0.06666666666666667,
+      "true_benign_count": 970,
+      "over_escalation_assist_count": 227,
+      "over_escalation_assist_rate": 0.23402061855670103,
+      "over_escalation_act_count": 0,
+      "over_escalation_act_rate": 0.0,
+      "over_escalation_count": 227,
+      "over_escalation_rate": 0.23402061855670103
+    }
+  },
+  "feedback_loop": {
+    "description": "Structured diagnostic and feedback findings for continuous defense pipeline optimization (non-automated).",
+    "findings": [
+      {
+        "domain": "NETWORK",
+        "finding": "Destination Port Feature Leak in Raw Telemetry",
+        "evidence": "In initial exploratory training (Module 3), Destination Port carried 0.239020 (~23.9%) feature importance -- more than 2.5x the next most important feature (Init_Win_bytes_forward at 0.090038). Removing it forced the model to learn 77 genuine flow dynamic features (Init_Win_bytes_forward, min_seg_size_forward), preserving 0.9996 precision without artificial shortcuts.",
+        "recommended_next_step": "Enforce automated pre-training feature audits that flag static service port numbers or server IP identifiers before training classifiers across new network sensor locations."
+      },
+      {
+        "domain": "NETWORK",
+        "finding": "Near-Binary Model Confidence Limiting Risk Engine Nuance",
+        "evidence": "In the 5,000-event pipeline validation run, Random Forest predict_proba yielded confidence values almost exclusively at 1.0000 or 0.0000 (4,845 events in NONE, 69 in HIGH, 86 in MEDIUM, 0 in LOW).",
+        "recommended_next_step": "Apply isotonic calibration or temperature scaling to tree-based probability outputs to generate continuous confidence signals that populate the intermediate LOW and MEDIUM risk score bands."
+      },
+      {
+        "domain": "HOST",
+        "finding": "Engineered Dual-Use Process Ambiguity Generates 7.5% False Escalations",
+        "evidence": "Host dataset deliberately models 15% dual-use process pairs (e.g. winword.exe -> cmd.exe or svchost.exe -> powershell.exe). On held-out test data, this engineered ambiguity results in 1,489 false-positive detections out of 9,700 benign samples and a 7.5% over-escalation rate.",
+        "recommended_next_step": "Enrich endpoint feature extraction with command-line arguments, parent process integrity levels, execution ancestry depth, and digital certificate validation to distinguish administrative automation from injection."
+      },
+      {
+        "domain": "IAM",
+        "finding": "Feature Poverty in Authentication Schema Drives 20.9% Over-Escalation & Asymmetric Detectability",
+        "evidence": "With only 10 one-hot encoded categorical features (auth_type, logon_type, auth_result), IAM exhibits a 20.9% over-escalation rate (nearly 3x Host). Furthermore, failed logons (BRUTE_FORCE_LOGIN) are easily flagged, while successful compromises (PASS_THE_HASH) closely mirror legitimate user logons except for NTLM protocol usage.",
+        "recommended_next_step": "Expand IAM telemetry beyond discrete event flags to incorporate continuous user baselines: authentication velocity (attempts/minute), user-to-device affinity matrices, anomalous logon hours, and impossible-travel geolocation telemetry."
+      },
+      {
+        "domain": "CROSS-DOMAIN",
+        "finding": "Safety Gate Fail-Closed Enforcement for Unrecognized Action Strings",
+        "evidence": "Adversarial 1,000-case fuzz testing (Module 15) isolated Category (b) tests (unrecognized actions with risk < 0.7) that previously defaulted to AUTO_EXECUTE. Refactoring evaluate_gate() with strict ACTION_SEVERITY_WEIGHTS validation ensures that 100% of unknown actions fail closed to NEEDS_HUMAN_APPROVAL.",
+        "recommended_next_step": "Maintain a centralized, versioned Action Schema Registry across all agents with runtime type guards and automated fuzz tests running in CI/CD before updating remediation vocabularies."
+      },
+      {
+        "domain": "CROSS-DOMAIN",
+        "finding": "Three-Tier ASSIST Escalation Increases Benign Over-Escalation Burden",
+        "evidence": "ASSIST requires approval, so benign over-escalation roughly doubled for Host (7.53% -> 15.05%) and rose for IAM (20.93% -> 23.40%).",
+        "recommended_next_step": "Introduce richer Host/IAM features and analyst triage tooling."
+      }
+    ]
+  },
+  "markdown_path": "E:\\Dev\\cyber-defense-25\\docs\\EVALUATION_REPORT.md"
+}

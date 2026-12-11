@@ -15,7 +15,7 @@
 | `GET` | `/api/audit/chain` | 1 | COVERED |
 | `GET` | `/api/audit/head` | 1 | COVERED |
 | `GET` | `/api/audit/verify` | 3 | COVERED |
-| `POST` | `/api/auth/login` | 20 | COVERED |
+| `POST` | `/api/auth/login` | 21 | COVERED |
 | `POST` | `/api/auth/logout` | 2 | COVERED |
 | `GET` | `/api/auth/me` | 1 | COVERED |
 | `GET` | `/api/autonomy` | 1 | COVERED |
@@ -53,6 +53,6 @@
 | `POST` | `/api/simulator/start` | 5 | COVERED |
 | `POST` | `/api/simulator/stop` | 2 | COVERED |
 | `GET` | `/api/stream` | 1 | COVERED |
-| `GET` | `/api/users` | 3 | COVERED |
+| `GET` | `/api/users` | 4 | COVERED |
 | `POST` | `/api/users` | 3 | COVERED |
-| `PATCH` | `/api/users/{user_id}` | 1 | COVERED |
+| `PATCH` | `/api/users/{user_id}` | 3 | COVERED |

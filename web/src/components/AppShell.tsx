@@ -1,6 +1,7 @@
 "use client";
 
 import type { IrisState } from "@/brand";
+import { PostLoginIntro } from "@/components/brand/IrisLoader";
 import { IrisMark, IrisWordmark } from "@/components/brand/IrisMark";
 import { useSmoothScroll } from "@/components/scroll/SmoothScrollProvider";
 import { CommandPalette } from "@/components/shell/CommandPalette";
@@ -13,6 +14,7 @@ import {
   useOverview,
 } from "@/lib/api/hooks";
 import { useEventStream } from "@/lib/sse/EventStreamProvider";
+import { usePreferences } from "@/lib/preferences";
 import {
   Activity,
   BarChart3,
@@ -25,11 +27,14 @@ import {
   LayoutDashboard,
   LogOut,
   Menu,
+  Moon,
   PanelLeftClose,
   PanelLeftOpen,
   Play,
+  Settings,
   ShieldAlert,
   Sliders,
+  Sun,
   Users,
   X,
 } from "lucide-react";
@@ -51,11 +56,31 @@ const NAV_ITEMS: NavItem[] = [
   { href: "/decisions", label: "Decisions", icon: <FileSearch size={16} /> },
   { href: "/simulator", label: "Simulator", icon: <Play size={16} /> },
   { href: "/assets", label: "Assets", icon: <Database size={16} /> },
-  { href: "/policy", label: "Autonomy & Policy", icon: <Sliders size={16} /> },
+  { href: "/autonomy", label: "Autonomy & Policy", icon: <Sliders size={16} /> },
   { href: "/audit", label: "Audit Integrity", icon: <Activity size={16} /> },
   { href: "/evaluation", label: "Evaluation", icon: <BarChart3 size={16} /> },
+  { href: "/settings", label: "Settings", icon: <Settings size={16} /> },
   { href: "/users", label: "Users", icon: <Users size={16} />, adminOnly: true },
 ];
+
+function resolvePageTitle(pathname: string): string {
+  if (pathname === "/") return "Command Center | IRIS";
+  if (pathname.startsWith("/queue")) return "Triage Queue | IRIS";
+  if (pathname.startsWith("/incidents/")) return "Incident Detail | IRIS";
+  if (pathname.startsWith("/incidents")) return "Incidents | IRIS";
+  if (pathname.startsWith("/decisions/")) return "Decision Detail | IRIS";
+  if (pathname.startsWith("/decisions")) return "Decisions | IRIS";
+  if (pathname.startsWith("/simulator")) return "Simulator | IRIS";
+  if (pathname.startsWith("/assets")) return "Assets | IRIS";
+  if (pathname.startsWith("/autonomy")) return "Autonomy & Policy | IRIS";
+  if (pathname.startsWith("/policy")) return "Autonomy & Policy | IRIS";
+  if (pathname.startsWith("/audit")) return "Audit Integrity | IRIS";
+  if (pathname.startsWith("/evaluation")) return "Evaluation | IRIS";
+  if (pathname.startsWith("/users")) return "Users | IRIS";
+  if (pathname.startsWith("/settings")) return "Settings | IRIS";
+  if (pathname.startsWith("/403")) return "Access Denied | IRIS";
+  return "IRIS";
+}
 
 export function AppShell({ children }: { children: ReactNode }) {
   const pathname = usePathname();
@@ -66,12 +91,22 @@ export function AppShell({ children }: { children: ReactNode }) {
   const auditHead = useAuditHead();
   const { status: sseStatus, lastEventAt } = useEventStream();
   const { stop, start } = useSmoothScroll();
+  const { theme, toggleTheme, density, setDensity } = usePreferences();
 
   const [collapsed, setCollapsed] = useState(false);
   const [mobileOpen, setMobileOpen] = useState(false);
   const [cmdOpen, setCmdOpen] = useState(false);
   const [helpOpen, setHelpOpen] = useState(false);
-  const [compact, setCompact] = useState(false);
+  const compact = density === "compact";
+
+  useEffect(() => {
+    const t = resolvePageTitle(pathname);
+    document.title = t;
+    const id = window.setTimeout(() => {
+      if (document.title !== t) document.title = t;
+    }, 50);
+    return () => window.clearTimeout(id);
+  }, [pathname]);
 
   useEffect(() => {
     try {
@@ -141,7 +176,11 @@ export function AppShell({ children }: { children: ReactNode }) {
     : autonomyEnabled
       ? "AUTONOMY ON"
       : "AUTONOMY OFF";
-  const autonomyColor = breakerTripped ? "#ef4444" : autonomyEnabled ? "#a3e635" : "#94a3b8";
+  const autonomyColor = breakerTripped
+    ? "var(--text-danger)"
+    : autonomyEnabled
+      ? "var(--text-lime)"
+      : "var(--text-secondary)";
 
   const chainOk = Boolean((overview.data?.chain_status as { ok?: boolean } | undefined)?.ok ?? true);
   const pendingCount = overview.data?.pending_count ?? 0;
@@ -158,9 +197,10 @@ export function AppShell({ children }: { children: ReactNode }) {
       }}
     >
       {/* Desktop Sidebar */}
+      <PostLoginIntro />
       <aside
         aria-label="Primary navigation"
-        className="hidden md:flex"
+        className="hidden md:flex no-print"
         style={{
           width: collapsed ? "68px" : "228px",
           flexShrink: 0,
@@ -222,11 +262,11 @@ export function AppShell({ children }: { children: ReactNode }) {
                   justifyContent: collapsed ? "center" : "flex-start",
                   gap: "0.6rem",
                   padding: "0.52rem 0.65rem",
-                  borderRadius: "0.375rem",
+                  borderRadius: "0.65rem",
                   textDecoration: "none",
                   fontSize: "13px",
                   fontWeight: active ? 600 : 500,
-                  color: active ? "#f1f5f9" : "#94a3b8",
+                  color: active ? "var(--text-primary)" : "var(--text-secondary)",
                   backgroundColor: active ? "var(--bg-raised)" : "transparent",
                   border: active ? "1px solid var(--border-subtle)" : "1px solid transparent",
                 }}
@@ -312,11 +352,11 @@ export function AppShell({ children }: { children: ReactNode }) {
         {/* Permanent non-dismissible simulation banner */}
         <div
           data-testid="simulation-banner"
-          className="t-12"
+          className="t-12 no-print"
           style={{
-            backgroundColor: "rgba(245, 158, 11, 0.14)",
-            borderBottom: "1px solid rgba(245, 158, 11, 0.35)",
-            color: "#fcd34d",
+            backgroundColor: "var(--banner-bg)",
+            borderBottom: "1px solid var(--banner-border)",
+            color: "var(--banner-text)",
             padding: "0.32rem 1rem",
             display: "flex",
             alignItems: "center",
@@ -332,6 +372,7 @@ export function AppShell({ children }: { children: ReactNode }) {
 
         {/* Sticky Top Bar */}
         <header
+          className="no-print"
           style={{
             position: "sticky",
             top: 0,
@@ -342,24 +383,20 @@ export function AppShell({ children }: { children: ReactNode }) {
             gap: "0.75rem",
             padding: "0.55rem 1.15rem",
             borderBottom: "1px solid var(--border-hairline)",
-            backgroundColor: "rgba(12, 19, 34, 0.9)",
-            backdropFilter: "blur(8px)",
+            backgroundColor: "var(--bg-overlay)",
+            backdropFilter: "blur(20px) saturate(180%)",
+            WebkitBackdropFilter: "blur(20px) saturate(180%)",
             flexWrap: "wrap",
           }}
         >
           <div style={{ display: "flex", alignItems: "center", gap: "0.65rem", flexWrap: "wrap" }}>
             <button
               type="button"
-              className="md:hidden"
+              className="md:hidden iris-pill"
               aria-label="Open menu"
               onClick={() => setMobileOpen(true)}
               style={{
-                background: "var(--bg-raised)",
-                border: "1px solid var(--border-hairline)",
-                color: "var(--text-primary)",
-                borderRadius: "0.375rem",
                 padding: "0.35rem",
-                cursor: "pointer",
               }}
             >
               <Menu size={16} />
@@ -369,19 +406,12 @@ export function AppShell({ children }: { children: ReactNode }) {
               <IrisMark size={20} state={irisState} />
             </span>
 
-            <span data-testid="sse-chip">
-              <StatusDot
-                status={sseStatus}
-                label={sseStatus === "live" ? "live" : sseStatus === "reconnecting" ? "reconnecting" : "offline"}
-              />
-            </span>
-
             <span
               data-testid="autonomy-chip"
               className="t-12 mono"
               style={{
-                padding: "0.14rem 0.5rem",
-                borderRadius: "9999px",
+                padding: "0.14rem 0.55rem",
+                borderRadius: "0.375rem",
                 border: `1px solid ${autonomyColor}`,
                 color: autonomyColor,
                 fontWeight: 600,
@@ -395,10 +425,10 @@ export function AppShell({ children }: { children: ReactNode }) {
               className="t-12 mono tabular"
               title={lastEventAt ? `Last SSE: ${lastEventAt}` : "Audit chain status"}
               style={{
-                padding: "0.14rem 0.5rem",
-                borderRadius: "9999px",
-                border: `1px solid ${chainOk ? "rgba(34,197,94,0.45)" : "rgba(239,68,68,0.55)"}`,
-                color: chainOk ? "#86efac" : "#fca5a5",
+                padding: "0.14rem 0.55rem",
+                borderRadius: "0.375rem",
+                border: `1px solid ${chainOk ? "var(--chip-verified-border)" : "rgba(239,68,68,0.55)"}`,
+                color: chainOk ? "var(--chip-verified-text)" : "#dc2626",
               }}
             >
               {chainOk ? `verified (${auditHead.data?.events ?? 0})` : "FAILED"}
@@ -408,11 +438,11 @@ export function AppShell({ children }: { children: ReactNode }) {
               href="/queue"
               className="t-12 mono tabular"
               style={{
-                padding: "0.14rem 0.5rem",
-                borderRadius: "9999px",
-                backgroundColor: "rgba(56, 189, 248, 0.14)",
-                border: "1px solid rgba(56, 189, 248, 0.4)",
-                color: "#7dd3fc",
+                padding: "0.14rem 0.6rem",
+                borderRadius: "0.375rem",
+                backgroundColor: "var(--chip-pending-bg)",
+                border: "1px solid var(--chip-pending-border)",
+                color: "var(--chip-pending-text)",
                 textDecoration: "none",
                 fontWeight: 600,
               }}
@@ -421,23 +451,33 @@ export function AppShell({ children }: { children: ReactNode }) {
             </Link>
           </div>
 
-          <div style={{ display: "flex", alignItems: "center", gap: "0.5rem" }}>
+          <div style={{ display: "flex", alignItems: "center", gap: "0.45rem" }}>
+            <span data-testid="sse-chip" className="hidden sm:inline-flex">
+              <StatusDot
+                status={sseStatus}
+                label={sseStatus === "live" ? "live" : sseStatus === "reconnecting" ? "reconnecting" : "offline"}
+              />
+            </span>
+
+            <button
+              type="button"
+              data-testid="theme-toggle"
+              onClick={toggleTheme}
+              className="iris-pill iris-pill-ghost"
+              aria-label={theme === "light" ? "Switch to dark theme" : "Switch to light theme"}
+              title={theme === "light" ? "Switch to dark theme" : "Switch to light theme"}
+              style={{ padding: "0.28rem 0.65rem", fontSize: "12px" }}
+            >
+              {theme === "light" ? <Moon size={13} /> : <Sun size={13} />}
+              <span className="hidden sm:inline">{theme === "light" ? "Dark" : "Light"}</span>
+            </button>
+
             <button
               type="button"
               onClick={() => setCmdOpen(true)}
-              className="t-12 mono"
+              className="iris-pill mono"
               title="Open command palette (Ctrl+K / Cmd+K)"
-              style={{
-                display: "inline-flex",
-                alignItems: "center",
-                gap: "0.35rem",
-                padding: "0.28rem 0.55rem",
-                borderRadius: "0.375rem",
-                border: "1px solid var(--border-subtle)",
-                backgroundColor: "var(--bg-raised)",
-                color: "var(--text-secondary)",
-                cursor: "pointer",
-              }}
+              style={{ padding: "0.28rem 0.65rem", fontSize: "12px" }}
             >
               <Keyboard size={13} />
               <span>⌘K</span>
@@ -447,18 +487,8 @@ export function AppShell({ children }: { children: ReactNode }) {
               type="button"
               aria-label="Keyboard shortcuts"
               onClick={() => setHelpOpen(true)}
-              style={{
-                display: "inline-flex",
-                alignItems: "center",
-                justifyContent: "center",
-                width: "28px",
-                height: "28px",
-                borderRadius: "0.375rem",
-                border: "1px solid var(--border-hairline)",
-                backgroundColor: "transparent",
-                color: "var(--text-secondary)",
-                cursor: "pointer",
-              }}
+              className="iris-pill iris-pill-ghost"
+              style={{ width: "28px", height: "28px", padding: 0 }}
             >
               <HelpCircle size={14} />
             </button>
@@ -475,18 +505,8 @@ export function AppShell({ children }: { children: ReactNode }) {
             <button
               type="button"
               onClick={() => logout.mutate()}
-              className="t-12"
-              style={{
-                display: "inline-flex",
-                alignItems: "center",
-                gap: "0.3rem",
-                padding: "0.3rem 0.6rem",
-                borderRadius: "0.375rem",
-                border: "1px solid var(--border-subtle)",
-                backgroundColor: "transparent",
-                color: "var(--text-primary)",
-                cursor: "pointer",
-              }}
+              className="iris-pill"
+              style={{ padding: "0.28rem 0.7rem", fontSize: "12px" }}
             >
               <LogOut size={13} />
               <span className="hidden sm:inline">Logout</span>
@@ -500,9 +520,9 @@ export function AppShell({ children }: { children: ReactNode }) {
             role="alert"
             className="t-13"
             style={{
-              backgroundColor: "rgba(239, 68, 68, 0.16)",
-              borderBottom: "1px solid rgba(239, 68, 68, 0.45)",
-              color: "#fca5a5",
+              backgroundColor: "rgba(239, 68, 68, 0.14)",
+              borderBottom: "1px solid rgba(239, 68, 68, 0.4)",
+              color: "var(--text-danger)",
               padding: "0.5rem 1.2rem",
               fontWeight: 600,
             }}
@@ -527,7 +547,7 @@ export function AppShell({ children }: { children: ReactNode }) {
       <CommandPalette
         open={cmdOpen}
         onOpenChange={setCmdOpen}
-        onToggleDensity={() => setCompact((c) => !c)}
+        onToggleDensity={() => setDensity(compact ? "comfortable" : "compact")}
       />
 
       {helpOpen && (
@@ -578,6 +598,22 @@ export function AppShell({ children }: { children: ReactNode }) {
               <div style={{ display: "flex", justifyContent: "space-between" }}>
                 <span style={{ color: "var(--text-secondary)" }}>Shortcuts Help</span>
                 <kbd className="mono t-12">?</kbd>
+              </div>
+              <div style={{ display: "flex", justifyContent: "space-between" }}>
+                <span style={{ color: "var(--text-secondary)" }}>Queue: Move Row</span>
+                <kbd className="mono t-12">J / K</kbd>
+              </div>
+              <div style={{ display: "flex", justifyContent: "space-between" }}>
+                <span style={{ color: "var(--text-secondary)" }}>Queue: Open Detail</span>
+                <kbd className="mono t-12">Enter</kbd>
+              </div>
+              <div style={{ display: "flex", justifyContent: "space-between" }}>
+                <span style={{ color: "var(--text-secondary)" }}>Queue: Approve / Reject / Override</span>
+                <kbd className="mono t-12">A / R / O</kbd>
+              </div>
+              <div style={{ display: "flex", justifyContent: "space-between" }}>
+                <span style={{ color: "var(--text-secondary)" }}>Queue: Select / Range</span>
+                <kbd className="mono t-12">X / Shift+X</kbd>
               </div>
               <div style={{ display: "flex", justifyContent: "space-between" }}>
                 <span style={{ color: "var(--text-secondary)" }}>Table Row Navigation</span>

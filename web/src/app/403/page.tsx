@@ -1,54 +1,21 @@
+"use client";
+
+import { IrisMark } from "@/components/brand/IrisMark";
 import Link from "next/link";
-import { ShieldOff } from "lucide-react";
 
 export default function ForbiddenPage() {
   return (
-    <main
-      style={{
-        minHeight: "100vh",
-        display: "flex",
-        alignItems: "center",
-        justifyContent: "center",
-        padding: "2rem",
-        backgroundColor: "var(--bg-base)",
-      }}
-    >
-      <div
-        style={{
-          maxWidth: "26rem",
-          backgroundColor: "var(--bg-surface)",
-          border: "1px solid var(--border-subtle)",
-          borderRadius: "0.75rem",
-          padding: "1.75rem",
-          textAlign: "center",
-        }}
-      >
-        <ShieldOff
-          size={32}
-          color="#f87171"
-          aria-hidden="true"
-          style={{ marginBottom: "0.5rem" }}
-        />
-        <h1 style={{ margin: "0 0 0.5rem", fontSize: "1.25rem" }}>403 — Access Denied</h1>
-        <p style={{ margin: "0 0 1.25rem", fontSize: "0.875rem", color: "var(--text-muted)" }}>
-          Your role does not have permission to view or modify this resource.
+    <main style={{ minHeight: "100vh", display: "flex", alignItems: "center", justifyContent: "center", padding: "1.5rem", position: "relative", zIndex: 1 }}>
+      <section style={{ maxWidth: "420px", width: "100%", textAlign: "center", backgroundColor: "var(--bg-panel)", border: "1px solid var(--border-hairline)", borderRadius: "0.5rem", padding: "1.75rem" }}>
+        <IrisMark size={44} state="OFFLINE" />
+        <h1 className="t-28 mono" style={{ margin: "0.75rem 0 0.25rem", color: "#fcd34d" }}>403</h1>
+        <p className="t-13" style={{ color: "var(--text-secondary)", margin: "0 0 1rem" }}>
+          Your account role does not permit access to this route.
         </p>
-        <Link
-          href="/"
-          style={{
-            display: "inline-block",
-            padding: "0.5rem 1rem",
-            backgroundColor: "var(--accent)",
-            color: "#0b1220",
-            fontWeight: 600,
-            borderRadius: "0.375rem",
-            textDecoration: "none",
-            fontSize: "0.875rem",
-          }}
-        >
+        <Link href="/" className="t-13" style={{ color: "#38bdf8", textDecoration: "underline" }}>
           Return to Command Center
         </Link>
-      </div>
+      </section>
     </main>
   );
 }

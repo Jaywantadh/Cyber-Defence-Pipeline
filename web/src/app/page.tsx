@@ -11,6 +11,7 @@ import {
   TierBadge,
 } from "@/components/ui/Badges";
 import { DataTable } from "@/components/ui/DataTable";
+import { InfoPopover } from "@/components/ui/InfoPopover";
 import {
   CopyableMono,
   EmptyState,
@@ -51,35 +52,35 @@ import { Suspense, useMemo, useState } from "react";
 
 const ActivityChartCard = dynamic(
   () => import("@/components/charts/CommandCenterCharts").then((m) => m.ActivityChartCard),
-  { ssr: false, loading: () => <Skeleton height="310px" /> }
+  { ssr: false, loading: () => <Skeleton height="310px" withLogo label="Loading chart…" /> }
 );
 const FunnelChartCard = dynamic(
   () => import("@/components/charts/CommandCenterCharts").then((m) => m.FunnelChartCard),
-  { ssr: false, loading: () => <Skeleton height="310px" /> }
+  { ssr: false, loading: () => <Skeleton height="310px" withLogo label="Loading chart…" /> }
 );
 const RiskDistributionCard = dynamic(
   () => import("@/components/charts/CommandCenterCharts").then((m) => m.RiskDistributionCard),
-  { ssr: false, loading: () => <Skeleton height="280px" /> }
+  { ssr: false, loading: () => <Skeleton height="280px" withLogo label="Loading chart…" /> }
 );
 const HeatmapCard = dynamic(
   () => import("@/components/charts/CommandCenterCharts").then((m) => m.HeatmapCard),
-  { ssr: false, loading: () => <Skeleton height="280px" /> }
+  { ssr: false, loading: () => <Skeleton height="280px" withLogo label="Loading chart…" /> }
 );
 const AttackMatrixCard = dynamic(
   () => import("@/components/charts/CommandCenterCharts").then((m) => m.AttackMatrixCard),
-  { ssr: false, loading: () => <Skeleton height="280px" /> }
+  { ssr: false, loading: () => <Skeleton height="280px" withLogo label="Loading chart…" /> }
 );
 const OutcomesTrendCard = dynamic(
   () => import("@/components/charts/CommandCenterCharts").then((m) => m.OutcomesTrendCard),
-  { ssr: false, loading: () => <Skeleton height="280px" /> }
+  { ssr: false, loading: () => <Skeleton height="280px" withLogo label="Loading chart…" /> }
 );
 const ResponseTimesCard = dynamic(
   () => import("@/components/charts/CommandCenterCharts").then((m) => m.ResponseTimesCard),
-  { ssr: false, loading: () => <Skeleton height="280px" /> }
+  { ssr: false, loading: () => <Skeleton height="280px" withLogo label="Loading chart…" /> }
 );
 const AutonomyGaugeCard = dynamic(
   () => import("@/components/charts/CommandCenterCharts").then((m) => m.AutonomyGaugeCard),
-  { ssr: false, loading: () => <Skeleton height="260px" /> }
+  { ssr: false, loading: () => <Skeleton height="260px" withLogo label="Loading chart…" /> }
 );
 
 const WINDOWS: AnalyticsWindow[] = ["1h", "24h", "7d", "30d"];
@@ -138,7 +139,7 @@ function CommandCenterContent() {
           <Link
             href={`/decisions/${ctx.row.original.id}`}
             className="mono tabular"
-            style={{ color: "#38bdf8", textDecoration: "none", fontWeight: 600 }}
+            style={{ color: "var(--accent)", textDecoration: "none", fontWeight: 600 }}
           >
             #{ctx.row.original.id}
           </Link>
@@ -210,7 +211,8 @@ function CommandCenterContent() {
           style={{
             backgroundColor: "var(--bg-panel)",
             border: "1px solid var(--border-hairline)",
-            borderRadius: "0.5rem",
+            borderRadius: "0.875rem",
+            boxShadow: "var(--shadow-card)",
             padding: "0.95rem 1.15rem",
             display: "flex",
             alignItems: "center",
@@ -222,9 +224,28 @@ function CommandCenterContent() {
           <div style={{ display: "flex", alignItems: "center", gap: "0.85rem", minWidth: 0 }}>
             <IrisMark size={38} state={irisState} />
             <div>
-              <h1 className="t-20" style={{ margin: 0, fontWeight: 700, letterSpacing: "-0.02em" }}>
-                IRIS Command Center
-              </h1>
+              <div style={{ display: "flex", alignItems: "center", gap: "0.5rem" }}>
+                <h1 className="t-20" style={{ margin: 0, fontWeight: 700, letterSpacing: "-0.02em" }}>
+                  IRIS Command Center
+                </h1>
+                <InfoPopover
+                  align="left"
+                  label="How Command Center works"
+                  guide={{
+                    title: "Command Center",
+                    whatItIs:
+                      "Your live overview of security events across network traffic, computers (hosts), and user logins (IAM). Every chart and counter updates automatically.",
+                    howItWorks:
+                      "Switch the time window (1h, 24h, 7d, 30d) to zoom in or out. Click any chart's (i) icon to see what it shows, or click a funnel stage to jump straight to those decisions.",
+                    buttons: [
+                      { label: "1h / 24h / 7d / 30d", effect: "Changes how far back all charts and KPIs look." },
+                      { label: "Open Queue", effect: "Opens alerts waiting for a human decision." },
+                      { label: "Start / Stop Simulator", effect: "Generates safe, synthetic security events for testing." },
+                      { label: "Verify now", effect: "Checks every audit log entry for tampering using SHA-256." },
+                    ],
+                  }}
+                />
+              </div>
               <p className="t-13" style={{ margin: "0.15rem 0 0", color: "var(--text-secondary)" }}>
                 {statusSentence}
               </p>
@@ -238,10 +259,11 @@ function CommandCenterContent() {
               data-testid="window-selector"
               style={{
                 display: "inline-flex",
-                backgroundColor: "var(--bg-ink)",
+                backgroundColor: "var(--bg-raised)",
                 border: "1px solid var(--border-subtle)",
                 borderRadius: "0.375rem",
-                padding: "0.15rem",
+                padding: "0.18rem",
+                gap: "2px",
               }}
             >
               {WINDOWS.map((w) => (
@@ -253,13 +275,14 @@ function CommandCenterContent() {
                   onClick={() => setWindow(w)}
                   className="t-12 mono"
                   style={{
-                    padding: "0.28rem 0.6rem",
-                    borderRadius: "0.25rem",
+                    padding: "0.28rem 0.68rem",
+                    borderRadius: "0.375rem",
                     border: "none",
                     backgroundColor: windowParam === w ? "var(--accent)" : "transparent",
-                    color: windowParam === w ? "#070b14" : "var(--text-secondary)",
+                    color: windowParam === w ? "var(--accent-contrast)" : "var(--text-secondary)",
                     fontWeight: 600,
                     cursor: "pointer",
+                    transition: "background-color 140ms ease, color 140ms ease",
                   }}
                 >
                   {w}
@@ -269,15 +292,9 @@ function CommandCenterContent() {
 
             <Link
               href="/queue"
-              className="t-12"
+              className="iris-pill"
               style={{
-                padding: "0.4rem 0.75rem",
-                borderRadius: "0.375rem",
-                border: "1px solid var(--border-subtle)",
-                backgroundColor: "var(--bg-raised)",
-                color: "var(--text-primary)",
                 textDecoration: "none",
-                fontWeight: 600,
               }}
             >
               Open Queue
@@ -331,7 +348,7 @@ function CommandCenterContent() {
                   numericValue={sum?.pending_review.value ?? 0}
                   delta={sum?.pending_review.delta}
                   sparkline={sum?.pending_review.sparkline}
-                  accent="#f59e0b"
+                  accent="var(--text-warning)"
                   hint={`Prev: ${Math.round(sum?.pending_review.previous_period ?? 0)}`}
                 />
                 <StatCard
@@ -348,7 +365,7 @@ function CommandCenterContent() {
                   numericValue={sum?.autonomous_actions.value ?? 0}
                   delta={sum?.autonomous_actions.delta}
                   sparkline={sum?.autonomous_actions.sparkline}
-                  accent="#a3e635"
+                  accent="var(--text-lime)"
                   hint={`Prev: ${Math.round(sum?.autonomous_actions.previous_period ?? 0)}`}
                 />
                 <StatCard
@@ -359,7 +376,7 @@ function CommandCenterContent() {
                   delta={(sum?.false_action_rate.delta ?? 0) * 100}
                   deltaUnit="%"
                   sparkline={sum?.false_action_rate.sparkline}
-                  accent="#ef4444"
+                  accent="var(--text-danger)"
                 />
                 <StatCard
                   label="Mean Response"
@@ -378,7 +395,7 @@ function CommandCenterContent() {
                   delta={(sum?.analyst_accuracy.delta ?? 0) * 100}
                   deltaUnit="%"
                   sparkline={sum?.analyst_accuracy.sparkline}
-                  accent="#22c55e"
+                  accent="var(--text-success)"
                 />
               </>
             )}
@@ -436,11 +453,11 @@ function CommandCenterContent() {
                   display: "inline-flex",
                   alignItems: "center",
                   gap: "0.35rem",
-                  padding: "0.35rem 0.7rem",
+                  padding: "0.38rem 0.85rem",
                   borderRadius: "0.375rem",
                   border: "none",
                   backgroundColor: "var(--accent)",
-                  color: "#070b14",
+                  color: "var(--accent-contrast)",
                   fontWeight: 700,
                   cursor: verifyAudit.isPending ? "wait" : "pointer",
                 }}
@@ -463,7 +480,7 @@ function CommandCenterContent() {
                 </div>
                 <div className="t-12" style={{ color: "var(--text-secondary)" }}>
                   Governance controls:{" "}
-                  <Link href="/policy" style={{ color: "#38bdf8", textDecoration: "underline" }}>
+                  <Link href="/autonomy" style={{ color: "var(--accent)", textDecoration: "underline" }}>
                     Autonomy &amp; Policy
                   </Link>
                 </div>
@@ -480,7 +497,7 @@ function CommandCenterContent() {
                   border: lastVerify.ok
                     ? "1px solid rgba(34, 197, 94, 0.4)"
                     : "1px solid rgba(239, 68, 68, 0.4)",
-                  color: lastVerify.ok ? "#86efac" : "#fca5a5",
+                  color: lastVerify.ok ? "var(--text-success)" : "var(--text-danger)",
                 }}
               >
                 {lastVerify.ok

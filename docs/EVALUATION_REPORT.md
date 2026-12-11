@@ -1,6 +1,6 @@
 # Cyber Defense Pipeline — Consolidated Evaluation & Benchmark Report
 
-**Generated:** 2026-12-09 11:53:07 UTC  
+**Generated:** 2026-12-11 11:50:58 UTC  
 **Evaluation Scope:** Network (CICIDS2017), Host (Synthetic EDR), IAM (Synthetic Authentication)  
 **Architecture:** Multi-Agent Pipeline with Three-Tier Autonomy Safety Gate (`OBSERVE` / `ASSIST` / `ACT`) & Human-in-the-Loop Escalation
 
@@ -40,9 +40,9 @@ Measured on 200 consecutive events per domain across `pipeline_core.process_even
 
 | Telemetry Domain | Evaluated Events | Mean Latency | Median (p50) | 95th Percentile (p95) | 99th Percentile (p99) | Min / Max Latency |
 | :--- | :---: | :---: | :---: | :---: | :---: | :---: |
-| **Network Agent** | 200 | **18.59 ms** | 18.12 ms | 25.15 ms | 29.59 ms | 15.16 / 37.46 ms |
-| **Host Agent** | 200 | **29.71 ms** | 21.18 ms | 59.94 ms | 103.86 ms | 16.19 / 199.68 ms |
-| **IAM Agent** | 200 | **33.95 ms** | 23.74 ms | 62.69 ms | 92.16 ms | 16.46 / 161.51 ms |
+| **Network Agent** | 200 | **16.21 ms** | 14.70 ms | 23.22 ms | 30.68 ms | 11.70 / 81.79 ms |
+| **Host Agent** | 200 | **22.78 ms** | 17.20 ms | 47.77 ms | 52.74 ms | 12.11 / 59.17 ms |
+| **IAM Agent** | 200 | **28.21 ms** | 18.35 ms | 52.74 ms | 120.06 ms | 13.00 / 276.63 ms |
 
 ### Latency Analysis
 - Sub-millisecond to low-millisecond execution times confirm that deterministic policy gating introduces negligible overhead.

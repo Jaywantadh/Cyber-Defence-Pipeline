@@ -3,7 +3,7 @@
 from typing import Union
 from fastapi import APIRouter, Depends, Request
 
-from api.auth import require_analyst, require_csrf_header
+from api.auth import require_analyst, require_csrf_header, require_viewer
 from api.simulator import BurstRequest, CampaignConfig, ReplayConfig
 
 router = APIRouter(tags=["simulator"])
@@ -14,7 +14,7 @@ router = APIRouter(tags=["simulator"])
     response_model=dict,
     summary="Get simulator status and active configuration",
 )
-def get_simulator_status(request: Request, _: dict = Depends(require_analyst)) -> dict:
+def get_simulator_status(request: Request, _: dict = Depends(require_viewer)) -> dict:
     return request.app.state.simulator.status()
 
 

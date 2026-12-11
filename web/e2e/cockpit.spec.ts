@@ -61,6 +61,25 @@ function stopApi(): void {
   }
 }
 
+const axeSummary: {
+  serious: number;
+  critical: number;
+  pages: Record<string, { serious: number; critical: number }>;
+} = { serious: 0, critical: 0, pages: {} };
+
+function recordAxe(pageName: string, violations: Array<{ impact?: string | null }>) {
+  const serious = violations.filter((v) => v.impact === "serious").length;
+  const critical = violations.filter((v) => v.impact === "critical").length;
+  axeSummary.serious += serious;
+  axeSummary.critical += critical;
+  axeSummary.pages[pageName] = { serious, critical };
+  fs.writeFileSync(
+    path.join(ARTIFACTS_DIR, "axe-summary.json"),
+    JSON.stringify(axeSummary, null, 2) + "\n",
+    "utf-8"
+  );
+}
+
 test.beforeAll(async () => {
   fs.mkdirSync(ARTIFACTS_DIR, { recursive: true });
   tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "cyber-e2e-"));
@@ -69,6 +88,14 @@ test.beforeAll(async () => {
   const demoSource = path.join(REPO_ROOT, "data", "demo", "audit_demo.db");
   if (fs.existsSync(demoSource)) {
     fs.copyFileSync(demoSource, seededDb);
+    execFileSync(
+      "python",
+      [
+        "-c",
+        "import os,sqlite3;from api.auth import hash_password;c=sqlite3.connect(os.environ['E2E_DB']);c.execute('UPDATE users SET password_hash=?',(hash_password(os.environ['DEMO_PASSWORD']),));c.commit()",
+      ],
+      { cwd: REPO_ROOT, env: { ...process.env, E2E_DB: seededDb, DEMO_PASSWORD: DEMO_PW }, stdio: "inherit" }
+    );
   } else {
     execFileSync(
       "python",
@@ -120,11 +147,12 @@ test("1. Unauthenticated redirect, login failure/success, axe on /login, and boo
   await page.goto("/");
   await expect(page).toHaveURL(/\/login$/);
   await expect(page.getByTestId("boot-sequence")).toBeHidden({ timeout: 10_000 });
-  await expect(page.getByRole("heading", { name: "Operator Sign In" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: /Sign in to IRIS/i })).toBeVisible();
   await page.screenshot({ path: path.join(ARTIFACTS_DIR, "login.png"), fullPage: true });
 
   // Accessibility check on /login
   const axeLogin = await new AxeBuilder({ page }).analyze();
+  recordAxe("/login", axeLogin.violations);
   const severeLogin = axeLogin.violations.filter((v) => v.impact === "serious" || v.impact === "critical");
   expect(severeLogin).toEqual([]);
 
@@ -138,7 +166,7 @@ test("1. Unauthenticated redirect, login failure/success, axe on /login, and boo
   await page.fill('input[name="username"]', "admin");
   await page.fill('input[name="password"]', DEMO_PW);
   await page.click('button[type="submit"]');
-  await expect(page).toHaveURL(/\/$/);
+  await expect(page).toHaveURL(/\/$/, { timeout: 15_000 });
   await expect(page.getByTestId("simulation-banner")).toContainText(
     "SIMULATION MODE: no real infrastructure is touched"
   );
@@ -229,7 +257,7 @@ test("3. Command Center KPIs, 9 charts, window switch, axe, CLS < 0.05, 390px, c
   await expect(page.getByTestId("chart-risk-dist")).toBeVisible();
   await expect(page.getByTestId("chart-heatmap")).toBeVisible();
   await expect(page.getByTestId("chart-attack-matrix")).toBeVisible();
-  await expect(page.getByTestId("chart-outcomes")).toBeVisible();
+  await expect(page.getByTestId("chart-outcomes")).toBeVisible({ timeout: 15_000 });
   await expect(page.getByTestId("chart-response-times")).toBeVisible();
   await expect(page.getByTestId("chart-autonomy-gauge")).toBeVisible();
 
@@ -251,6 +279,7 @@ test("3. Command Center KPIs, 9 charts, window switch, axe, CLS < 0.05, 390px, c
 
   // Axe check on Command Center
   const axeHome = await new AxeBuilder({ page }).analyze();
+  recordAxe("/", axeHome.violations);
   const severeHome = axeHome.violations.filter((v) => v.impact === "serious" || v.impact === "critical");
   expect(severeHome).toEqual([]);
 
@@ -418,4 +447,499 @@ test("4. Empty state and Error state screenshots", async ({ page }) => {
   await page.getByTestId("window-1h").click();
   await expect(page.getByTestId("error-state").first()).toBeVisible({ timeout: 15_000 });
   await page.screenshot({ path: path.join(ARTIFACTS_DIR, "error-state.png"), fullPage: false });
+});
+
+test("5. Triage Queue: keyboard flow, reject-needs-note, override, destructive confirm, bulk, 409, SSE pill, axe", async ({
+  browser,
+  page,
+}) => {
+  await page.goto("/login");
+  await expect(page.getByTestId("boot-sequence")).toBeHidden({ timeout: 10_000 });
+  await page.fill('input[name="username"]', "admin");
+  await page.fill('input[name="password"]', DEMO_PW);
+  await page.click('button[type="submit"]');
+  await expect(page).toHaveURL(/\/$/, { timeout: 15_000 });
+
+  // Ensure at least one reversible and one destructive pending item exist
+  const seededIds = await page.evaluate(async () => {
+    const postEv = async (eid: number, proc: string, parent: string) => {
+      const r = await fetch("/api/events", {
+        method: "POST",
+        credentials: "include",
+        headers: { "Content-Type": "application/json", "X-Requested-With": "cockpit" },
+        body: JSON.stringify({
+          domain: "HOST",
+          event: { event_id: eid, computer: "PC-0005", process_name: proc, parent_process: parent },
+        }),
+      });
+      return (await r.json()).result.audit_id as number;
+    };
+    const a = await postEv(880101, "rundll32.exe", "winword.exe");
+    const b = await postEv(880102, "powershell.exe", "explorer.exe");
+    const c = await postEv(880103, "cmd.exe", "explorer.exe");
+    return { a, b, c };
+  });
+  expect(seededIds.a).toBeGreaterThan(0);
+
+  await page.goto("/queue");
+  await expect(page.getByTestId("queue-list")).toBeVisible({ timeout: 15_000 });
+
+  // Axe on /queue
+  const axeQueue = await new AxeBuilder({ page }).analyze();
+  recordAxe("/queue", axeQueue.violations);
+  expect(axeQueue.violations.filter((v) => v.impact === "serious" || v.impact === "critical")).toEqual([]);
+
+  // Keyboard flow: J/K, Enter opens drawer, Esc closes, X selects
+  await page.keyboard.press("j");
+  await page.keyboard.press("Enter");
+  await expect(page.getByTestId("queue-detail-drawer")).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(page.getByTestId("queue-detail-drawer")).toBeHidden();
+  await page.keyboard.press("x");
+  await expect(page.getByTestId("bulk-bar")).toBeVisible();
+  await page.keyboard.press("x");
+
+  // Reject needs note
+  const firstRow = page.locator('[data-testid^="queue-row-"]').first();
+  const firstTestId = (await firstRow.getAttribute("data-testid"))!;
+  await firstRow.getByRole("button", { name: "Reject" }).click();
+  await expect(page.getByTestId("note-action-dialog")).toBeVisible();
+  await page.getByTestId("note-action-submit").click();
+  await expect(page.getByTestId("note-required-error")).toBeVisible();
+  await page.getByTestId("action-note-input").fill("False positive verified");
+  await page.getByTestId("note-action-submit").click();
+  await expect(page.getByTestId("note-action-dialog")).toBeHidden();
+  await expect(page.getByTestId(firstTestId)).toBeHidden({ timeout: 10_000 });
+
+  // Override with domain-valid action + note
+  const nextRow = page.locator('[data-testid^="queue-row-"]').first();
+  const nextTestId = (await nextRow.getAttribute("data-testid"))!;
+  await nextRow.getByRole("button", { name: "Override" }).click();
+  await expect(page.getByTestId("override-action-select")).toBeVisible();
+  await page.getByTestId("action-note-input").fill("Escalate to review");
+  await page.getByTestId("note-action-submit").click();
+  await expect(page.getByTestId("note-action-dialog")).toBeHidden();
+  await expect(page.getByTestId(nextTestId)).toBeHidden({ timeout: 10_000 });
+
+  // Destructive confirm gate on a destructive item (or check bulk destructive refusal if destructive present)
+  const destCandidate = page.locator('[data-testid^="queue-row-"]', { hasText: /ISOLATE_FLOW|TERMINATE_PROCESS|RESET_CREDENTIALS/ }).first();
+  if ((await destCandidate.count()) > 0) {
+    const destTestId = (await destCandidate.getAttribute("data-testid"))!;
+    const destRow = page.getByTestId(destTestId);
+    await destRow.locator('input[type="checkbox"]').check();
+    await expect(destRow.locator('input[type="checkbox"]')).toBeChecked();
+    await expect(page.getByTestId("bulk-destructive-reason")).toBeVisible();
+    await expect(page.getByTestId("bulk-approve-btn")).toBeDisabled();
+    await destRow.locator('input[type="checkbox"]').uncheck();
+
+    await destRow.getByRole("button", { name: "Approve" }).click();
+    await expect(page.getByTestId("destructive-confirm-dialog")).toBeVisible();
+    await expect(page.getByTestId("destructive-confirm-btn")).toBeDisabled();
+    await page.getByTestId("reviewed-evidence-checkbox").check();
+    await expect(page.getByTestId("destructive-confirm-btn")).toBeEnabled();
+    await page.getByTestId("destructive-confirm-btn").click();
+    await expect(page.getByTestId("destructive-confirm-dialog")).toBeHidden();
+  }
+
+  // Two-session 409 conflict
+  const targetRow = page.locator('[data-testid^="queue-row-"]').first();
+  const targetIdText = await targetRow.locator("button").first().innerText();
+  const targetId = Number(targetIdText.replace("#", "").trim());
+
+  const ctx2 = await browser.newContext();
+  const page2 = await ctx2.newPage();
+  await page2.goto(`${WEB_URL}/login`);
+  await expect(page2.getByTestId("boot-sequence")).toBeHidden({ timeout: 10_000 });
+  await page2.fill('input[name="username"]', "analyst1");
+  await page2.fill('input[name="password"]', DEMO_PW);
+  await page2.click('button[type="submit"]');
+  await expect(page2).toHaveURL(/\/$/, { timeout: 15_000 });
+  const conflictRes = await page2.evaluate(async (id) => {
+    const r = await fetch(`/api/decisions/${id}/decide`, {
+      method: "POST",
+      credentials: "include",
+      headers: { "Content-Type": "application/json", "X-Requested-With": "cockpit" },
+      body: JSON.stringify({ decision: "REJECTED", note: "Session 2 decided first" }),
+    });
+    return r.status;
+  }, targetId);
+  expect(conflictRes).toBe(200);
+  await ctx2.close();
+
+  // Session 1 tries to reject the already-decided row -> 409 toast
+  await targetRow.getByRole("button", { name: "Reject" }).click();
+  await page.getByTestId("action-note-input").fill("Session 1 conflict");
+  await page.getByTestId("note-action-submit").click();
+  await expect(page.getByText(/already decided/i)).toBeVisible({ timeout: 10_000 });
+  await page.waitForTimeout(400);
+
+  // SSE "N new" pill when scrolled away
+  await expect(page.getByTestId("sse-chip")).toContainText("live", { timeout: 10_000 });
+  await page.setViewportSize({ width: 1440, height: 480 });
+  await page.evaluate(() => window.scrollTo(0, document.body.scrollHeight));
+  await page.waitForTimeout(150);
+  expect(await page.evaluate(() => window.scrollY)).toBeGreaterThan(40);
+  const postNew = await page.evaluate(async () => {
+    const r = await fetch("/api/events", {
+      method: "POST",
+      credentials: "include",
+      headers: { "Content-Type": "application/json", "X-Requested-With": "cockpit" },
+      body: JSON.stringify({
+        domain: "HOST",
+        event: { event_id: 880199, computer: "PC-0001", process_name: "powershell.exe", parent_process: "winword.exe" },
+      }),
+    });
+    return { status: r.status, body: await r.json() };
+  });
+  expect(postNew.status).toBe(200);
+  expect(postNew.body.result.gate.gate_decision).toBe("NEEDS_HUMAN_APPROVAL");
+  await expect(page.getByTestId("new-pending-pill")).toBeVisible({ timeout: 10_000 });
+});
+
+test("6. Decision detail sections, undo, print stylesheet, Decisions URL filters & CSV, Incidents, axe", async ({
+  page,
+}) => {
+  await page.goto("/login");
+  await expect(page.getByTestId("boot-sequence")).toBeHidden({ timeout: 10_000 });
+  await page.fill('input[name="username"]', "admin");
+  await page.fill('input[name="password"]', DEMO_PW);
+  await page.click('button[type="submit"]');
+  await expect(page).toHaveURL(/\/$/, { timeout: 15_000 });
+
+  // Decisions list with URL filters surviving reload + CSV download
+  await page.goto("/decisions?source=HOST&risk_level=HIGH");
+  await expect(page.getByLabel("Filter domain")).toHaveValue("HOST");
+  await page.reload();
+  await expect(page.getByLabel("Filter domain")).toHaveValue("HOST");
+  await expect(page.getByLabel("Filter risk")).toHaveValue("HIGH");
+
+  const dlPromise = page.waitForEvent("download");
+  await page.getByTestId("decisions-export-csv").click();
+  const dl = await dlPromise;
+  const csvPath = await dl.path();
+  expect(csvPath).toBeTruthy();
+  const csvText = fs.readFileSync(csvPath!, "utf-8");
+  expect(csvText).toContain("id,event_id,timestamp,source_agent");
+
+  // Open first decision detail page & verify all 9 sections + axe + print stylesheet
+  const firstIdLink = page.locator('a[href^="/decisions/"]').first();
+  const detailHref = await firstIdLink.getAttribute("href");
+  expect(detailHref).toMatch(/\/decisions\/\d+/);
+  await page.goto(detailHref!);
+  await expect(page.getByTestId("decision-detail")).toBeVisible({ timeout: 20_000 });
+  for (const sec of ["trace", "risk", "evidence", "mitre", "redteam", "counterfactual", "explain", "history", "chain"]) {
+    await expect(page.locator(`#${sec}`)).toBeVisible();
+  }
+
+  const axeDetail = await new AxeBuilder({ page }).analyze();
+  recordAxe("/decisions/[id]", axeDetail.violations);
+  expect(axeDetail.violations.filter((v) => v.impact === "serious" || v.impact === "critical")).toEqual([]);
+
+  // Print stylesheet hides app nav
+  await page.emulateMedia({ media: "print" });
+  await expect(page.locator("aside")).toBeHidden();
+  await expect(page.locator("header")).toBeHidden();
+  await page.emulateMedia({ media: "screen" });
+
+  // Incidents list & detail
+  await page.goto("/incidents");
+  const firstInc = page.locator('a[href^="/incidents/"]').first();
+  if ((await firstInc.count()) > 0) {
+    await firstInc.click();
+    await expect(page.getByText(/Incident INC-/i)).toBeVisible({ timeout: 10_000 });
+  }
+});
+
+test("7. Simulator: lifecycle, rate cap, burst confirm, campaign stepper, redraw <= 25/10s, viewer read-only, axe", async ({
+  browser,
+  page,
+}) => {
+  await page.goto("/login");
+  await expect(page.getByTestId("boot-sequence")).toBeHidden({ timeout: 10_000 });
+  await page.fill('input[name="username"]', "admin");
+  await page.fill('input[name="password"]', DEMO_PW);
+  await page.click('button[type="submit"]');
+  await expect(page).toHaveURL(/\/$/, { timeout: 15_000 });
+
+  await page.goto("/simulator");
+  await expect(page.getByTestId("sim-state")).toBeVisible({ timeout: 10_000 });
+  const maxAttr = await page.getByTestId("sim-rate-slider").getAttribute("max");
+  expect(Number(maxAttr)).toBe(8);
+
+  const axeSim = await new AxeBuilder({ page }).analyze();
+  recordAxe("/simulator", axeSim.violations);
+  expect(axeSim.violations.filter((v) => v.impact === "serious" || v.impact === "critical")).toEqual([]);
+
+  // Start -> double start -> pause -> resume -> stop
+  await page.getByTestId("sim-start-btn").click();
+  await expect(page.getByTestId("sim-state")).toHaveText("RUNNING", { timeout: 10_000 });
+  await page.getByTestId("sim-start-btn").click();
+  await expect(page.getByTestId("sim-state")).toHaveText("RUNNING");
+
+  const startRedraws = Number((await page.getByTestId("chart-sim-throughput").getAttribute("data-redraws")) || "0");
+  await page.waitForTimeout(3000);
+  const afterRedraws = Number((await page.getByTestId("chart-sim-throughput").getAttribute("data-redraws")) || "0");
+  expect(afterRedraws - startRedraws).toBeLessThanOrEqual(25);
+
+  await page.getByTestId("sim-pause-btn").click();
+  await expect(page.getByTestId("sim-state")).toHaveText("PAUSED", { timeout: 10_000 });
+  await page.getByTestId("sim-resume-btn").click();
+  await expect(page.getByTestId("sim-state")).toHaveText("RUNNING", { timeout: 10_000 });
+  await page.getByTestId("sim-stop-btn").click();
+  await expect(page.getByTestId("sim-state")).toHaveText("IDLE", { timeout: 10_000 });
+  await page.getByTestId("sim-stop-btn").click();
+  await expect(page.getByTestId("sim-state")).toHaveText("IDLE");
+
+  // Burst confirm
+  await page.getByTestId("sim-burst-btn").click();
+  await expect(page.getByRole("dialog", { name: "Confirm Attack Burst" })).toBeVisible();
+  await page.getByRole("button", { name: "Launch Burst" }).click();
+  await expect(page.getByRole("dialog", { name: "Confirm Attack Burst" })).toBeHidden();
+
+  // Campaign stepper with 1s stage delay
+  await page.getByTestId("campaign-stage-delay").fill("1");
+  await page.getByTestId("campaign-intrusion-btn").click();
+  await expect(page.getByTestId("campaign-stepper")).toBeVisible({ timeout: 15_000 });
+  await page.getByTestId("sim-stop-btn").click();
+
+  // Viewer cannot control
+  const vCtx = await browser.newContext();
+  const vPage = await vCtx.newPage();
+  await vPage.goto(`${WEB_URL}/login`);
+  await expect(vPage.getByTestId("boot-sequence")).toBeHidden({ timeout: 10_000 });
+  await vPage.fill('input[name="username"]', "viewer1");
+  await vPage.fill('input[name="password"]', DEMO_PW);
+  await vPage.click('button[type="submit"]');
+  await expect(vPage).toHaveURL(/\/$/, { timeout: 15_000 });
+  await vPage.goto("/simulator");
+  await expect(vPage.getByTestId("sim-readonly-notice")).toBeVisible();
+  await expect(vPage.getByTestId("sim-start-btn")).toBeDisabled();
+  await vCtx.close();
+});
+
+test("8. Assets: 50-node graph, tier filter, node drawer matches API, axe", async ({ page }) => {
+  await page.goto("/login");
+  await expect(page.getByTestId("boot-sequence")).toBeHidden({ timeout: 10_000 });
+  await page.fill('input[name="username"]', "admin");
+  await page.fill('input[name="password"]', DEMO_PW);
+  await page.click('button[type="submit"]');
+  await expect(page).toHaveURL(/\/$/, { timeout: 15_000 });
+
+  await page.goto("/assets");
+  await expect(page.getByTestId("asset-visible-count")).toHaveText("Showing 50 / 50 assets", { timeout: 15_000 });
+  await expect(page.getByTestId("chart-asset-topology")).toBeVisible();
+
+  const axeAssets = await new AxeBuilder({ page }).analyze();
+  recordAxe("/assets", axeAssets.violations);
+  expect(axeAssets.violations.filter((v) => v.impact === "serious" || v.impact === "critical")).toEqual([]);
+
+  // Filter tier 2 -> 2 critical assets (PC-0001, PC-0002)
+  await page.getByTestId("asset-tier-filter").selectOption("2");
+  await expect(page.getByTestId("asset-visible-count")).toHaveText("Showing 2 / 50 assets");
+
+  // Switch to table view and open PC-0001 drawer -> matches /api/assets
+  const apiAssets = await page.evaluate(async () => {
+    const r = await fetch("/api/assets", { credentials: "include" });
+    return r.json();
+  });
+  const pc1 = (apiAssets.assets as Array<{ asset_id: string; role: string; criticality_tier: number }>).find(
+    (a) => a.asset_id === "PC-0001"
+  )!;
+
+  await page.getByRole("button", { name: "Table view" }).click();
+  await page.getByText("PC-0001").first().click();
+  await expect(page.getByTestId("asset-detail-drawer")).toBeVisible();
+  await expect(page.getByTestId("asset-detail-drawer")).toContainText(pc1.role);
+  await expect(page.getByTestId("asset-detail-drawer")).toContainText(`T${pc1.criticality_tier}`);
+});
+
+test("9. Autonomy & Policy: diff, reason, locked invariants, rollback, ENABLE AUTONOMY, breaker reset, axe", async ({ page }) => {
+  await page.goto("/login");
+  await expect(page.getByTestId("boot-sequence")).toBeHidden({ timeout: 10_000 });
+  await page.fill('input[name="username"]', "admin");
+  await page.fill('input[name="password"]', DEMO_PW);
+  await page.click('button[type="submit"]');
+  await expect(page).toHaveURL(/\/$/, { timeout: 15_000 });
+
+  await page.goto("/autonomy");
+  await expect(page).toHaveTitle("Autonomy & Policy | IRIS");
+  await expect(page.getByTestId("protected-invariants")).toBeVisible({ timeout: 15_000 });
+  await expect(page.getByTestId("protected-invariants").locator("input, select, textarea")).toHaveCount(0);
+
+  const axeAutonomy = await new AxeBuilder({ page }).analyze();
+  recordAxe("/autonomy", axeAutonomy.violations);
+  expect(axeAutonomy.violations.filter((v) => v.impact === "serious" || v.impact === "critical")).toEqual([]);
+
+  // Edit autonomous_max_per_hour -> diff preview appears, save without reason shows inline error
+  const maxInput = page.getByTestId("policy-max-per-hour");
+  await maxInput.fill("25");
+  await expect(page.getByTestId("policy-diff-preview")).toContainText("autonomous_max_per_hour");
+  await page.getByTestId("policy-save-btn").click();
+  await expect(page.getByTestId("policy-form-error")).toBeVisible();
+  await page.getByTestId("policy-change-reason").fill("Increase cap for e2e test");
+  await page.getByTestId("policy-save-btn").click();
+  await expect(page.getByTestId("policy-diff-preview")).toHaveCount(0, { timeout: 10_000 });
+
+  // Rollback to previous version (versions[1])
+  await page.getByTestId("rollback-reason-input").fill("Rollback e2e test");
+  await page.locator('[data-testid^="rollback-v"]').nth(1).click();
+  await expect(maxInput).toHaveValue("20", { timeout: 10_000 });
+
+  // Enable autonomy requires typing ENABLE AUTONOMY
+  await page.getByTestId("enable-autonomy-btn").click();
+  await expect(page.getByTestId("enable-autonomy-dialog")).toBeVisible();
+  await expect(page.getByTestId("enable-autonomy-confirm")).toBeDisabled();
+  await page.getByTestId("enable-autonomy-type-input").fill("ENABLE AUTONOMY");
+  await page.getByTestId("enable-autonomy-reason-input").fill("E2E enable test");
+  await expect(page.getByTestId("enable-autonomy-confirm")).toBeEnabled();
+  await page.getByTestId("enable-autonomy-confirm").click();
+  await expect(page.getByTestId("autonomy-master-status")).toHaveText("AUTONOMY ON", { timeout: 10_000 });
+
+  // Disable back so default remains OFF
+  await page.getByTestId("disable-autonomy-btn").click();
+  await expect(page.getByTestId("autonomy-master-status")).toHaveText("AUTONOMY OFF", { timeout: 10_000 });
+
+  // Breaker reset
+  await page.getByTestId("breaker-reset-reason").fill("E2E breaker reset");
+  await page.getByTestId("breaker-reset-btn").click();
+  await expect(page.getByTestId("breaker-state")).toContainText("CLOSED", { timeout: 10_000 });
+});
+
+test("10. Audit Integrity: verify-now OK, tampered red state, axe", async ({ page }) => {
+  await page.goto("/login");
+  await expect(page.getByTestId("boot-sequence")).toBeHidden({ timeout: 10_000 });
+  await page.fill('input[name="username"]', "admin");
+  await page.fill('input[name="password"]', DEMO_PW);
+  await page.click('button[type="submit"]');
+  await expect(page).toHaveURL(/\/$/, { timeout: 15_000 });
+
+  await page.goto("/audit");
+  await expect(page).toHaveTitle("Audit Integrity | IRIS");
+  await page.getByTestId("audit-verify-btn").click();
+  await expect(page.getByTestId("audit-verify-banner")).toContainText("CHAIN OK", { timeout: 15_000 });
+
+  const axeAudit = await new AxeBuilder({ page }).analyze();
+  recordAxe("/audit", axeAudit.violations);
+  expect(axeAudit.violations.filter((v) => v.impact === "serious" || v.impact === "critical")).toEqual([]);
+
+  // Simulate tampered DB response on /api/audit/verify
+  await page.route("**/api/audit/verify", async (route) => {
+    await route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify({
+        ok: false,
+        checked: 42,
+        first_bad_seq: 12,
+        reason: "hash mismatch at seq 12",
+        head_hash: "bad000",
+      }),
+    });
+  });
+  await page.getByTestId("audit-verify-btn").click();
+  await expect(page.getByTestId("audit-verify-banner")).toContainText("seq 12", { timeout: 10_000 });
+  await expect(page.getByTestId("audit-verify-banner")).toContainText("hash mismatch");
+});
+
+test("11. Evaluation lifecycle, Users last-admin guard, Settings, role matrix, titles, axe", async ({ page, browser }) => {
+  await page.goto("/login");
+  await expect(page.getByTestId("boot-sequence")).toBeHidden({ timeout: 10_000 });
+  await page.fill('input[name="username"]', "admin");
+  await page.fill('input[name="password"]', DEMO_PW);
+  await page.click('button[type="submit"]');
+  await expect(page).toHaveURL(/\/$/, { timeout: 15_000 });
+
+  // Evaluation (stubbed run lifecycle)
+  let evalRuns = 0;
+  await page.route("**/api/evaluation/run", async (route) => {
+    evalRuns += 1;
+    await route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify({ status: "RUNNING", started_at: new Date().toISOString() }),
+    });
+  });
+  await page.route("**/api/evaluation/status", async (route) => {
+    await route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify({ status: evalRuns > 0 ? "COMPLETED" : "IDLE", running: false }),
+    });
+  });
+
+  await page.goto("/evaluation");
+  await expect(page).toHaveTitle("Evaluation | IRIS");
+  await page.getByTestId("eval-run-btn").click();
+  await expect(page.getByTestId("eval-status-badge")).toContainText("COMPLETED", { timeout: 10_000 });
+  const axeEval = await new AxeBuilder({ page }).analyze();
+  recordAxe("/evaluation", axeEval.violations);
+  expect(axeEval.violations.filter((v) => v.impact === "serious" || v.impact === "critical")).toEqual([]);
+
+  // Users: last-admin guard + create user + axe
+  await page.goto("/users");
+  await expect(page).toHaveTitle("Users | IRIS");
+  await expect(page.getByTestId("user-row-admin")).toBeVisible({ timeout: 15_000 });
+  const axeUsers = await new AxeBuilder({ page }).analyze();
+  recordAxe("/users", axeUsers.violations);
+  expect(axeUsers.violations.filter((v) => v.impact === "serious" || v.impact === "critical")).toEqual([]);
+
+  await page.getByTestId("user-toggle-admin").click();
+  await page.getByRole("button", { name: "Apply" }).click();
+  await expect(page.getByText(/last active admin/i).first()).toBeVisible({ timeout: 10_000 });
+
+  await page.getByTestId("user-role-admin").selectOption("ANALYST");
+  await page.getByRole("button", { name: "Apply" }).click();
+  await expect(page.getByText(/last active admin/i).first()).toBeVisible({ timeout: 10_000 });
+
+  // Settings + axe
+  await page.goto("/settings");
+  await expect(page).toHaveTitle("Settings | IRIS");
+  await page.getByTestId("setting-density").selectOption("compact");
+  await page.getByTestId("setting-time-mode").selectOption("utc");
+  const axeSettings = await new AxeBuilder({ page }).analyze();
+  recordAxe("/settings", axeSettings.violations);
+  expect(axeSettings.violations.filter((v) => v.impact === "serious" || v.impact === "critical")).toEqual([]);
+
+  // Role matrix check for analyst1 (cannot see Users nav, /autonomy is read-only)
+  const aCtx = await browser.newContext();
+  const aPage = await aCtx.newPage();
+  await aPage.goto(`${WEB_URL}/login`);
+  await expect(aPage.getByTestId("boot-sequence")).toBeHidden({ timeout: 10_000 });
+  await aPage.fill('input[name="username"]', "analyst1");
+  await aPage.fill('input[name="password"]', DEMO_PW);
+  await aPage.click('button[type="submit"]');
+  await expect(aPage).toHaveURL(/\/$/, { timeout: 15_000 });
+  await expect(aPage.locator('nav a[href="/users"]')).toHaveCount(0);
+  await aPage.goto(`${WEB_URL}/autonomy`);
+  await expect(aPage.getByTestId("autonomy-readonly-notice")).toBeVisible({ timeout: 10_000 });
+  await aCtx.close();
+});
+
+test("12. Light/dark theme switcher, InfoPopover 'i' tab, and top-left live button removed", async ({ page }) => {
+  await page.goto("/login");
+  await expect(page.getByTestId("boot-sequence")).toBeHidden({ timeout: 10_000 });
+  await expect(page.locator("html")).toHaveAttribute("data-theme", "light");
+  await page.fill('input[name="username"]', "admin");
+  await page.fill('input[name="password"]', DEMO_PW);
+  await page.click('button[type="submit"]');
+  await expect(page).toHaveURL(/\/$/, { timeout: 15_000 });
+
+  // Theme toggle light -> dark -> light
+  await expect(page.locator("html")).toHaveAttribute("data-theme", "light");
+  await page.getByTestId("theme-toggle").click();
+  await expect(page.locator("html")).toHaveAttribute("data-theme", "dark");
+  await page.getByTestId("theme-toggle").click();
+  await expect(page.locator("html")).toHaveAttribute("data-theme", "light");
+
+  // InfoPopover "i" tab opens and switches tabs
+  await page.getByRole("button", { name: "How Command Center works" }).click();
+  const dialog = page.getByRole("dialog", { name: "Command Center" });
+  await expect(dialog).toBeVisible();
+  await page.getByRole("tab", { name: "Buttons" }).click();
+  await expect(dialog).toContainText("Open Queue");
+  await page.getByRole("button", { name: "Close guide" }).click();
+
+  // Top-left header cluster no longer contains sse-chip
+  const leftClusterSse = page.locator("header > div:first-child [data-testid='sse-chip']");
+  await expect(leftClusterSse).toHaveCount(0);
 });

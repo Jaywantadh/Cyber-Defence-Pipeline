@@ -164,6 +164,17 @@ def patch_user(
             raise ApiError(404, "USER_NOT_FOUND", f"User id={user_id} not found.")
         new_role = body.role if body.role is not None else row["role"]
         new_disabled = (1 if body.disabled else 0) if body.disabled is not None else int(row["disabled"])
+        if row["role"] == "ADMIN" and int(row["disabled"]) == 0 and (new_role != "ADMIN" or new_disabled == 1):
+            other_admins = conn.execute(
+                "SELECT COUNT(*) FROM users WHERE role = 'ADMIN' AND disabled = 0 AND id != ?",
+                (user_id,),
+            ).fetchone()[0]
+            if int(other_admins) == 0:
+                raise ApiError(
+                    422,
+                    "LAST_ADMIN_GUARD",
+                    "Cannot disable or demote the last active admin.",
+                )
         new_hash = hash_password(body.password) if body.password is not None else row["password_hash"]
         conn.execute(
             "UPDATE users SET role = ?, disabled = ?, password_hash = ? WHERE id = ?",

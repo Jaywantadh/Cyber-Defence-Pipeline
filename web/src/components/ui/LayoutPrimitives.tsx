@@ -1,6 +1,9 @@
 "use client";
 
+import { IrisLoader } from "@/components/brand/IrisLoader";
 import { useSmoothScroll } from "@/components/scroll/SmoothScrollProvider";
+import { InfoPopover, type ServiceGuide } from "@/components/ui/InfoPopover";
+import { usePreferences } from "@/lib/preferences";
 import { Check, Copy, RefreshCw, TrendingDown, TrendingUp } from "lucide-react";
 import { motion, useReducedMotion } from "motion/react";
 import {
@@ -14,15 +17,59 @@ import {
   type ReactNode,
 } from "react";
 
+export function PageHeader({
+  title,
+  summary,
+  guide,
+  actions,
+}: {
+  title: string;
+  summary: string;
+  guide: ServiceGuide;
+  actions?: ReactNode;
+}) {
+  return (
+    <div
+      style={{
+        display: "flex",
+        alignItems: "flex-start",
+        justifyContent: "space-between",
+        gap: "1rem",
+        flexWrap: "wrap",
+        paddingBottom: "0.25rem",
+      }}
+    >
+      <div style={{ minWidth: 0, flex: "1 1 320px" }}>
+        <div style={{ display: "flex", alignItems: "center", gap: "0.5rem" }}>
+          <h1 className="t-20" style={{ margin: 0, fontWeight: 700, color: "var(--text-primary)" }}>
+            {title}
+          </h1>
+          <InfoPopover guide={guide} align="left" label={`How ${title} works`} />
+        </div>
+        <p className="t-13" style={{ margin: "0.25rem 0 0", color: "var(--text-secondary)", maxWidth: "68ch" }}>
+          {summary}
+        </p>
+      </div>
+      {actions && (
+        <div style={{ display: "flex", alignItems: "center", gap: "0.5rem", flexWrap: "wrap" }}>
+          {actions}
+        </div>
+      )}
+    </div>
+  );
+}
+
 export function Panel({
   title,
   subtitle,
+  guide,
   actions,
   children,
   className,
 }: {
   title?: string;
   subtitle?: string;
+  guide?: ServiceGuide;
   actions?: ReactNode;
   children: ReactNode;
   className?: string;
@@ -38,7 +85,8 @@ export function Panel({
       style={{
         backgroundColor: "var(--bg-panel)",
         border: "1px solid var(--border-hairline)",
-        borderRadius: "0.5rem",
+        borderRadius: "0.875rem",
+        boxShadow: "var(--shadow-card)",
         padding: "1rem 1.15rem",
         display: "flex",
         flexDirection: "column",
@@ -47,7 +95,7 @@ export function Panel({
         zIndex: 1,
       }}
     >
-      {(title || actions) && (
+      {(title || actions || guide) && (
         <div
           style={{
             display: "flex",
@@ -69,7 +117,12 @@ export function Panel({
               </p>
             )}
           </div>
-          {actions && <div style={{ display: "flex", alignItems: "center", gap: "0.45rem" }}>{actions}</div>}
+          {(actions || guide) && (
+            <div style={{ display: "flex", alignItems: "center", gap: "0.45rem" }}>
+              {guide && <InfoPopover guide={guide} label={`About ${title || "this section"}`} />}
+              {actions}
+            </div>
+          )}
         </div>
       )}
       {children}
@@ -169,14 +222,21 @@ export function StatCard({
   }, [numericValue, value, formatNumeric, reduce]);
 
   const hasDelta = delta !== undefined && delta !== null && !Number.isNaN(delta);
-  const deltaColor = !hasDelta ? "var(--text-muted)" : delta > 0 ? "#38bdf8" : delta < 0 ? "#f59e0b" : "#94a3b8";
+  const deltaColor = !hasDelta
+    ? "var(--text-muted)"
+    : delta > 0
+      ? "var(--text-info)"
+      : delta < 0
+        ? "var(--text-warning)"
+        : "var(--text-secondary)";
 
   return (
     <div
       style={{
         backgroundColor: "var(--bg-panel)",
         border: "1px solid var(--border-hairline)",
-        borderRadius: "0.5rem",
+        borderRadius: "0.875rem",
+        boxShadow: "var(--shadow-card)",
         padding: "0.9rem 1rem",
         display: "flex",
         flexDirection: "column",
@@ -231,18 +291,33 @@ export function StatCard({
   );
 }
 
-export function Skeleton({ height = "1.25rem", width = "100%" }: { height?: string; width?: string }) {
+export function Skeleton({
+  height = "1.25rem",
+  width = "100%",
+  withLogo = false,
+  label = "Loading…",
+}: {
+  height?: string;
+  width?: string;
+  withLogo?: boolean;
+  label?: string;
+}) {
   return (
     <div
-      aria-hidden="true"
+      aria-hidden={!withLogo}
       style={{
         height,
         width,
-        borderRadius: "0.375rem",
+        borderRadius: "0.75rem",
         backgroundColor: "var(--bg-raised)",
-        opacity: 0.75,
+        opacity: 0.85,
+        display: "flex",
+        alignItems: "center",
+        justifyContent: "center",
       }}
-    />
+    >
+      {withLogo && <IrisLoader size={24} label={label} inline />}
+    </div>
   );
 }
 
@@ -295,7 +370,7 @@ export function ErrorState({
         borderRadius: "0.5rem",
         backgroundColor: "rgba(239, 68, 68, 0.1)",
         border: "1px solid rgba(239, 68, 68, 0.4)",
-        color: "#fca5a5",
+        color: "var(--text-danger)",
         display: "flex",
         alignItems: "center",
         justifyContent: "space-between",
@@ -369,10 +444,19 @@ export function CopyableMono({ value, truncate = 14 }: { value: string; truncate
 }
 
 export function RelativeTime({ iso }: { iso: string | null | undefined }) {
+  const { timeMode } = usePreferences();
   if (!iso) return <span style={{ color: "var(--text-muted)" }}>—</span>;
   const date = new Date(iso);
   if (Number.isNaN(date.getTime())) {
     return <span className="mono">{iso}</span>;
+  }
+  const utcStr = date.toISOString();
+  if (timeMode === "utc") {
+    return (
+      <time dateTime={utcStr} title={utcStr} className="mono t-12 tabular">
+        {utcStr.slice(0, 19).replace("T", " ")} UTC
+      </time>
+    );
   }
   const diffSec = Math.round((Date.now() - date.getTime()) / 1000);
   let rel = `${diffSec}s ago`;
@@ -382,7 +466,7 @@ export function RelativeTime({ iso }: { iso: string | null | undefined }) {
   else if (diffSec < 0) rel = "just now";
 
   return (
-    <time dateTime={date.toISOString()} title={date.toISOString()} className="mono t-12 tabular">
+    <time dateTime={utcStr} title={utcStr} className="mono t-12 tabular">
       {rel}
     </time>
   );

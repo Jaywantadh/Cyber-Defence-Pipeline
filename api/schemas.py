@@ -91,6 +91,10 @@ class QueueItem(BaseModel):
     campaign_id: Optional[str] = None
     priority: float
     group_key: str
+    asset_role: Optional[str] = None
+    asset_tier: Optional[int] = None
+    red_team_verdict: Optional[str] = None
+    autonomy_blocked_by: Optional[List[str]] = None
 
 
 class QueueResponse(BaseModel):

@@ -72,6 +72,7 @@ export function EventStreamProvider({
           else if (k === "autonomy") void qc.invalidateQueries({ queryKey: queryKeys.autonomy });
           else if (k === "auditHead") void qc.invalidateQueries({ queryKey: queryKeys.auditHead });
           else if (k === "outcomes") void qc.invalidateQueries({ queryKey: queryKeys.outcomes });
+          else if (k === "simulator") void qc.invalidateQueries({ queryKey: queryKeys.simulator });
           else if (k === "analytics") void qc.invalidateQueries({ queryKey: ["analytics"] });
         }
       }, 500);
@@ -104,6 +105,8 @@ export function EventStreamProvider({
           queueInvalidation(["overview", "autonomy", "analytics"]);
         } else if (eventType === "chain.status") {
           queueInvalidation(["overview", "auditHead", "analytics"]);
+        } else if (eventType === "simulator.status") {
+          queueInvalidation(["simulator", "overview", "analytics"]);
         } else {
           queueInvalidation(["overview", "analytics"]);
         }

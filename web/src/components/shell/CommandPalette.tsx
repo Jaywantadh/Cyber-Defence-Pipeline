@@ -15,9 +15,10 @@ const NAV_COMMANDS = [
   { label: "Go to Decisions", href: "/decisions" },
   { label: "Go to Simulator", href: "/simulator" },
   { label: "Go to Assets", href: "/assets" },
-  { label: "Go to Autonomy & Policy", href: "/policy" },
+  { label: "Go to Autonomy & Policy", href: "/autonomy" },
   { label: "Go to Audit Integrity", href: "/audit" },
   { label: "Go to Evaluation", href: "/evaluation" },
+  { label: "Go to Settings", href: "/settings" },
   { label: "Go to Users", href: "/users" },
 ];
 
